@@ -71,9 +71,21 @@ jobs:
         run: |
           npm ci
           npm run pack
+      - name: Resolve Release Tag
+        id: meta
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            VERSION=$(node -p "require('./public/manifest.json').version")
+            TAG="v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: release/*.zip
           generate_release_notes: true
       - name: Register to taolito/lukit-store
@@ -81,9 +93,8 @@ jobs:
         env:
           STORE_DISPATCH_TOKEN: ${{ secrets.STORE_DISPATCH_TOKEN }}
         run: |
-          VERSION=$(node -p "require('./public/manifest.json').version")
           curl -fsSL -X POST \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${STORE_DISPATCH_TOKEN}" \
             https://api.github.com/repos/taolito/lukit-store/dispatches \
-            -d "{\"event_type\":\"plugin-release\",\"client_payload\":{\"repo\":\"${GITHUB_REPOSITORY}\",\"tag\":\"v${VERSION}\"}}"
+            -d "{\"event_type\":\"plugin-release\",\"client_payload\":{\"repo\":\"${GITHUB_REPOSITORY}\",\"tag\":\"${{ steps.meta.outputs.tag }}\"}}"
