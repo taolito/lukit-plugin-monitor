@@ -1,0 +1,28 @@
+{
+  "name": "lukit-plugin-monitor",
+  "version": "0.1.12",
+  "private": true,
+  "type": "module",
+  "description": "Lukit 跨平台性能监视器插件（对标 TrafficMonitor，Rust 原生零 WebView 悬浮窗 + Fluent 2 主面板）",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "build:sidecar": "node scripts/build-sidecar.mjs",
+    "pack": "npm run build && node scripts/pack.mjs"
+  },
+  "dependencies": {
+    "@taolito/lukit-plugin-sdk": "^0.2.21",
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "archiver": "^7.0.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6"
+  }
+}

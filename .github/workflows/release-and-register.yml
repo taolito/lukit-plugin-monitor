@@ -1,0 +1,89 @@
+name: Release & Register Lukit Plugin
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-sidecar:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            src: lukit-monitor-sidecar.exe
+            dest: lukit-monitor-win-x64.exe
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            src: lukit-monitor-sidecar
+            dest: lukit-monitor-macos-arm64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            src: lukit-monitor-sidecar
+            dest: lukit-monitor-macos-x64
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            src: lukit-monitor-sidecar
+            dest: lukit-monitor-linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build Rust Sidecar
+        working-directory: sidecar
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Stage Sidecar Binary
+        shell: bash
+        run: |
+          mkdir -p staged-bin
+          cp "sidecar/target/${{ matrix.target }}/release/${{ matrix.src }}" "staged-bin/${{ matrix.dest }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sidecar-${{ matrix.dest }}
+          path: staged-bin/${{ matrix.dest }}
+
+  package-and-release:
+    needs: build-sidecar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Download Sidecar Binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: sidecar-*
+          path: public/bin
+          merge-multiple: true
+      - name: Ensure Unix Execute Permissions
+        run: |
+          chmod +x public/bin/lukit-monitor-macos-* public/bin/lukit-monitor-linux-* || true
+      - name: Install & Pack Plugin
+        run: |
+          npm ci
+          npm run pack
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*.zip
+          generate_release_notes: true
+      - name: Register to taolito/lukit-store
+        if: env.STORE_DISPATCH_TOKEN != ''
+        env:
+          STORE_DISPATCH_TOKEN: ${{ secrets.STORE_DISPATCH_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./public/manifest.json').version")
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${STORE_DISPATCH_TOKEN}" \
+            https://api.github.com/repos/taolito/lukit-store/dispatches \
+            -d "{\"event_type\":\"plugin-release\",\"client_payload\":{\"repo\":\"${GITHUB_REPOSITORY}\",\"tag\":\"v${VERSION}\"}}"
