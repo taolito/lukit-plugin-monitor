@@ -10,6 +10,8 @@ use crate::config::{MonitorConfig, RuntimeTheme, TrafficHistory};
 use crate::metrics::MetricsSnapshot;
 
 
+pub const FLOATING_BALL_LOGICAL_SIZE: f32 = 68.0;
+
 enum SlotPrefix {
     ArrowUp,
     ArrowDown,
@@ -128,6 +130,38 @@ impl FluentRenderer {
             format!("{val:.1} {suffix}")
         } else {
             format!("{val:.2} {suffix}")
+        }
+    }
+
+    /// 悬浮球极简网速格式化（去掉 /s 与空格，控制在 2–5 字符以内，确保圆球内排版清爽不溢出）
+    pub fn format_speed_compact(bps: u64, unit: &str) -> String {
+        let (val, suffix) = if unit == "bits" {
+            let bits = (bps as f64) * 8.0;
+            if bits >= 1_000_000_000.0 {
+                (bits / 1_000_000_000.0, "G")
+            } else if bits >= 1_000_000.0 {
+                (bits / 1_000_000.0, "M")
+            } else if bits >= 1_000.0 {
+                (bits / 1_000.0, "K")
+            } else {
+                (bits, "b")
+            }
+        } else {
+            let b = bps as f64;
+            if b >= 1_073_741_824.0 {
+                (b / 1_073_741_824.0, "G")
+            } else if b >= 1_048_576.0 {
+                (b / 1_048_576.0, "M")
+            } else if b >= 1_024.0 {
+                (b / 1_024.0, "K")
+            } else {
+                (b, "B")
+            }
+        };
+        if suffix == "B" || suffix == "b" || val >= 10.0 {
+            format!("{val:.0}{suffix}")
+        } else {
+            format!("{val:.1}{suffix}")
         }
     }
 
@@ -701,6 +735,190 @@ impl FluentRenderer {
                 );
             }
         }
+
+        pixmap
+    }
+
+    /// 渲染靠边停靠模式下的圆形悬浮球（上弧 CPU、下弧内存、中心精简上传/下载网速）
+    #[allow(dead_code)]
+    pub fn render_floating_ball(
+        &self,
+        snap: &MetricsSnapshot,
+        config: &MonitorConfig,
+        theme: &RuntimeTheme,
+        scale: f32,
+    ) -> Pixmap {
+        let s = scale.clamp(1.0, 3.0);
+        let logical_d = FLOATING_BALL_LOGICAL_SIZE;
+        let dim = (logical_d * s).round().max(48.0) as u32;
+        let mut pixmap = Pixmap::new(dim, dim).unwrap_or_else(|| Pixmap::new(68, 68).unwrap());
+
+        let is_light = theme.mode == "light";
+        let alpha = (config.opacity.clamp(0.35, 1.0) * 255.0).round() as u8;
+        let bg = if is_light {
+            Color::from_rgba8(245, 247, 250, alpha)
+        } else {
+            Color::from_rgba8(28, 30, 35, alpha)
+        };
+        let border = if is_light {
+            Color::from_rgba8(15, 23, 42, 34)
+        } else {
+            Color::from_rgba8(255, 255, 255, 34)
+        };
+        let divider = if is_light {
+            Color::from_rgba8(15, 23, 42, 22)
+        } else {
+            Color::from_rgba8(255, 255, 255, 24)
+        };
+        let track_color = if is_light {
+            Color::from_rgba8(15, 23, 42, 26)
+        } else {
+            Color::from_rgba8(255, 255, 255, 28)
+        };
+        let text_primary = if is_light {
+            (15, 23, 42, 250)
+        } else {
+            (243, 244, 246, 252)
+        };
+        let up_color = if is_light {
+            (11, 102, 195, 255)
+        } else {
+            (104, 198, 248, 255)
+        };
+        let down_color = if is_light {
+            (5, 150, 105, 255)
+        } else {
+            (52, 211, 153, 255)
+        };
+        let warn_color = if is_light {
+            (217, 119, 6, 255)
+        } else {
+            (251, 191, 36, 255)
+        };
+        let danger_color = if is_light {
+            (220, 38, 38, 255)
+        } else {
+            (248, 113, 113, 255)
+        };
+
+        let cx = dim as f32 * 0.5;
+        let cy = dim as f32 * 0.5;
+        let r_outer = (logical_d * 0.5 - 1.5) * s;
+
+        // 1. 圆形半透明主体 + 1px 描边
+        if let Some(circle) = PathBuilder::from_circle(cx, cy, r_outer) {
+            let mut fill_paint = Paint::default();
+            fill_paint.set_color(bg);
+            fill_paint.anti_alias = true;
+            pixmap.fill_path(&circle, &fill_paint, FillRule::Winding, Transform::identity(), None);
+
+            let mut stroke_paint = Paint::default();
+            stroke_paint.set_color(border);
+            stroke_paint.anti_alias = true;
+            let st = Stroke {
+                width: 1.0 * s,
+                ..Stroke::default()
+            };
+            pixmap.stroke_path(&circle, &stroke_paint, &st, Transform::identity(), None);
+        }
+
+        // 2. 上边缘圆弧进度条：CPU 占用（-150° -> -30°，自左向右）
+        let r_arc = (logical_d * 0.5 - 5.4) * s;
+        let arc_w = 3.2 * s;
+        let cpu_ratio = (snap.cpu_usage / 100.0).clamp(0.0, 1.0);
+        let cpu_color = if snap.cpu_usage >= config.cpu_alert_threshold {
+            danger_color
+        } else if snap.cpu_usage >= 75.0 {
+            warn_color
+        } else {
+            up_color
+        };
+        draw_arc(&mut pixmap, cx, cy, r_arc, -148.0, -32.0, track_color, arc_w);
+        if cpu_ratio > 0.005 {
+            let sweep = (116.0 * cpu_ratio).max(3.5);
+            draw_arc(
+                &mut pixmap,
+                cx,
+                cy,
+                r_arc,
+                -148.0,
+                -148.0 + sweep,
+                rgba_to_color(cpu_color),
+                arc_w,
+            );
+        }
+
+        // 3. 下边缘圆弧进度条：内存占用（148° -> 32°，自左向右）
+        let mem_ratio = (snap.mem_usage / 100.0).clamp(0.0, 1.0);
+        let mem_color = if snap.mem_usage >= config.mem_alert_threshold {
+            danger_color
+        } else if snap.mem_usage >= 80.0 {
+            warn_color
+        } else {
+            down_color
+        };
+        draw_arc(&mut pixmap, cx, cy, r_arc, 148.0, 32.0, track_color, arc_w);
+        if mem_ratio > 0.005 {
+            let sweep = (116.0 * mem_ratio).max(3.5);
+            draw_arc(
+                &mut pixmap,
+                cx,
+                cy,
+                r_arc,
+                148.0,
+                148.0 - sweep,
+                rgba_to_color(mem_color),
+                arc_w,
+            );
+        }
+
+        // 4. 中心微弱分隔线
+        draw_hline(
+            &mut pixmap,
+            cx - 14.0 * s,
+            cy,
+            cx + 14.0 * s,
+            divider,
+            0.8 * s,
+        );
+
+        // 5. 中心上下精简网速文字（上行 ↑ / 下行 ↓）
+        let up_text = Self::format_speed_compact(snap.net_tx_bps, &config.speed_unit);
+        let down_text = Self::format_speed_compact(snap.net_rx_bps, &config.speed_unit);
+        let speed_fs = 10.6 * s;
+        let ar = 2.5 * s;
+        let aw = (1.35 * s).max(1.2);
+        let gap = 2.6 * s;
+
+        let up_w = self.measure_text(&up_text, speed_fs, true);
+        let up_group_w = ar * 2.0 + gap + up_w;
+        let up_gx = cx - up_group_w * 0.5;
+        let up_cy = cy - 8.4 * s;
+        draw_arrow_up(&mut pixmap, up_gx + ar, up_cy, ar, rgba_to_color(up_color), aw);
+        self.draw_text(
+            &mut pixmap,
+            &up_text,
+            up_gx + ar * 2.0 + gap,
+            up_cy - speed_fs * 0.48,
+            speed_fs,
+            text_primary,
+            true,
+        );
+
+        let down_w = self.measure_text(&down_text, speed_fs, true);
+        let down_group_w = ar * 2.0 + gap + down_w;
+        let down_gx = cx - down_group_w * 0.5;
+        let down_cy = cy + 8.6 * s;
+        draw_arrow_down(&mut pixmap, down_gx + ar, down_cy, ar, rgba_to_color(down_color), aw);
+        self.draw_text(
+            &mut pixmap,
+            &down_text,
+            down_gx + ar * 2.0 + gap,
+            down_cy - speed_fs * 0.48,
+            speed_fs,
+            text_primary,
+            true,
+        );
 
         pixmap
     }
@@ -1479,6 +1697,47 @@ fn draw_progress_bar(
     }
 }
 
+fn draw_arc(
+    pixmap: &mut Pixmap,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    start_deg: f32,
+    end_deg: f32,
+    color: Color,
+    width: f32,
+) {
+    let span = end_deg - start_deg;
+    if span.abs() < 0.1 || radius <= 0.5 {
+        return;
+    }
+    let steps = ((span.abs() / 3.0).ceil() as usize).clamp(8, 72);
+    let mut pb = PathBuilder::new();
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let rad = (start_deg + span * t).to_radians();
+        let x = cx + radius * rad.cos();
+        let y = cy + radius * rad.sin();
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        paint.anti_alias = true;
+        let stroke = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+}
+
 fn draw_sparkline(
     pixmap: &mut Pixmap,
     x: f32,
@@ -1702,5 +1961,16 @@ mod tests {
         assert!(p_custom_tb.width() > 260 && p_custom_tb.height() > 60);
         assert!(p_custom_fl.width() > 280 && p_custom_fl.height() > 90);
 
+        let p_ball_dark = renderer.render_floating_ball(&snap_hover, &custom_cfg, &theme, 2.0);
+        assert_eq!(p_ball_dark.width(), 136);
+        assert_eq!(p_ball_dark.height(), 136);
+        let light_theme = RuntimeTheme {
+            mode: "light".into(),
+            material: "mica".into(),
+            accent: "#0B66C3".into(),
+        };
+        let p_ball_light = renderer.render_floating_ball(&snap_hover, &custom_cfg, &light_theme, 2.0);
+        assert_eq!(p_ball_light.width(), 136);
+        assert_eq!(p_ball_light.height(), 136);
     }
 }

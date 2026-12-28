@@ -15,58 +15,9 @@ permissions:
   contents: write
 
 jobs:
-  build-sidecar:
-    name: Build Rust Sidecar (${{ matrix.dest }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            src: lukit-monitor-sidecar.exe
-            dest: lukit-monitor-win-x64.exe
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            src: lukit-monitor-sidecar
-            dest: lukit-monitor-macos-arm64
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            src: lukit-monitor-sidecar
-            dest: lukit-monitor-macos-x64
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            src: lukit-monitor-sidecar
-            dest: lukit-monitor-linux-x64
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Build Rust Sidecar
-        working-directory: sidecar
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Stage Sidecar Binary
-        shell: bash
-        run: |
-          mkdir -p staged-bin
-          cp "sidecar/target/${{ matrix.target }}/release/${{ matrix.src }}" "staged-bin/${{ matrix.dest }}"
-
-      - name: Upload Sidecar Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: sidecar-${{ matrix.dest }}
-          path: staged-bin/${{ matrix.dest }}
-
   release:
-    name: Build, Pack & GitHub Release
-    needs: build-sidecar
-    runs-on: ubuntu-latest
+    name: Build Windows Plugin & GitHub Release
+    runs-on: windows-latest
     outputs:
       plugin_id: ${{ steps.pack.outputs.plugin_id }}
       version: ${{ steps.pack.outputs.version }}
@@ -75,26 +26,32 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Rust toolchain (Windows x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build Windows Rust Sidecar
+        working-directory: sidecar
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Stage Windows Sidecar Binary
+        shell: bash
+        run: |
+          rm -rf public/bin
+          mkdir -p public/bin
+          cp sidecar/target/x86_64-pc-windows-msvc/release/lukit-monitor-sidecar.exe public/bin/lukit-monitor-win-x64.exe
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "20"
 
-      - name: Download Sidecar Binaries
-        uses: actions/download-artifact@v4
-        with:
-          pattern: sidecar-*
-          path: public/bin
-          merge-multiple: true
-
-      - name: Ensure Unix Execute Permissions
-        run: |
-          chmod +x public/bin/lukit-monitor-macos-* public/bin/lukit-monitor-linux-* || true
-
       - name: Install dependencies
+        shell: bash
         run: npm ci || npm install
 
-      - name: Pack plugin archive
+      - name: Pack Windows plugin archive
         id: pack
         shell: bash
         run: |
@@ -106,7 +63,7 @@ jobs:
             echo "::error::未找到插件压缩包: $ZIP_PATH"
             exit 1
           fi
-          SHA256=$(sha256sum "$ZIP_PATH" | awk '{print $1}')
+          SHA256=$(node -e 'const fs=require("fs"),c=require("crypto");console.log(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"))' "$ZIP_PATH")
           CATEGORY="${{ github.event.inputs.category || 'productivity' }}"
           echo "plugin_id=$PLUGIN_ID" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -115,6 +72,7 @@ jobs:
           echo "category=$CATEGORY" >> "$GITHUB_OUTPUT"
 
       - name: Create or update GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.pack.outputs.version) }}
@@ -127,7 +85,7 @@ jobs:
           else
             gh release create "$TAG_NAME" "$ZIP_PATH" \
               --title "${PLUGIN_ID} ${TAG_NAME}" \
-              --notes "SHA-256: \`${SHA256}\`"
+              --notes "Windows x64 Release · SHA-256: \`${SHA256}\`"
           fi
 
   register-to-store:
@@ -193,7 +151,6 @@ jobs:
             );
             if (existing) {
               console.log(`✅ 插件 "${pluginId}" (${pluginRepo}) 已在 ${storeRepo}/registry.json 中注册，跳过重复提 PR。`);
-              // 可选：尝试触发商店同步工作流，若无 workflow 权限则静默等待商店定时同步
               const dispatch = await gh(`/repos/${storeRepo}/actions/workflows/sync-store.yml/dispatches`, {
                 method: "POST",
                 body: JSON.stringify({ ref: "main" }),

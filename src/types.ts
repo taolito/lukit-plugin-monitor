@@ -78,6 +78,7 @@ export interface MonitorConfig {
   clickThrough: boolean;
   hideOnFullscreen: boolean;
   alwaysOnTop: boolean;
+  edgeDockBall: boolean;
   opacity: number;
   floatingX: number | null;
   floatingY: number | null;
@@ -141,6 +142,7 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   clickThrough: false,
   hideOnFullscreen: true,
   alwaysOnTop: true,
+  edgeDockBall: true,
   opacity: 0.94,
   floatingX: null,
   floatingY: null,

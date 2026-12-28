@@ -75,6 +75,9 @@ fn apply_action(
             ShellAction::ToggleClickThrough => {
                 guard.state.config.click_through = !guard.state.config.click_through;
             }
+            ShellAction::ToggleEdgeDockBall => {
+                guard.state.config.edge_dock_ball = !guard.state.config.edge_dock_ball;
+            }
             ShellAction::CycleLayout => {
                 guard.state.config.floating_layout =
                     cycle_layout_name(&guard.state.config.floating_layout);

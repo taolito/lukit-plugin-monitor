@@ -46,17 +46,17 @@ import { FluentSelect } from "./components/FluentSelect";
 type SectionId = "overlay" | "sampling" | "alerts" | "system";
 
 const DISPLAY_METRIC_OPTIONS: { value: DisplayMetricKey; label: string; defaultPrefix: string }[] = [
-  { value: "net_up", label: "上传网速", defaultPrefix: "↑ 箭头" },
-  { value: "net_down", label: "下载网速", defaultPrefix: "↓ 箭头" },
-  { value: "cpu", label: "CPU 使用率", defaultPrefix: "CPU" },
-  { value: "mem", label: "内存使用率", defaultPrefix: "MEM" },
-  { value: "gpu", label: "GPU 使用率", defaultPrefix: "GPU" },
-  { value: "disk_usage", label: "磁盘占用率", defaultPrefix: "DSK" },
-  { value: "disk_io", label: "磁盘读写速率", defaultPrefix: "IO" },
+  { value: "net_up", label: "上传网速", defaultPrefix: "↑" },
+  { value: "net_down", label: "下载网速", defaultPrefix: "↓" },
+  { value: "cpu", label: "CPU", defaultPrefix: "CPU" },
+  { value: "mem", label: "内存", defaultPrefix: "MEM" },
+  { value: "gpu", label: "GPU", defaultPrefix: "GPU" },
+  { value: "disk_usage", label: "磁盘占用", defaultPrefix: "DSK" },
+  { value: "disk_io", label: "磁盘读写", defaultPrefix: "IO" },
   { value: "cpu_temp", label: "CPU 温度", defaultPrefix: "TMP" },
 ];
 
-const SLOT_LABELS = ["左上（第 1 项）", "左下（第 2 项）", "右上（第 3 项）", "右下（第 4 项）"];
+const SLOT_LABELS = ["左上", "左下", "右上", "右下"];
 
 function defaultPrefixFor(metric: DisplayMetricKey): string {
   return DISPLAY_METRIC_OPTIONS.find((o) => o.value === metric)?.defaultPrefix ?? metric.toUpperCase();
@@ -150,7 +150,7 @@ export function SettingsApp() {
   });
   const [savedNotice, setSavedNotice] = useState(false);
   const [interfaces, setInterfaces] = useState<string[]>([]);
-  const [activeInterface, setActiveInterface] = useState<string>('auto');
+  const [activeInterface, setActiveInterface] = useState<string>("auto");
   const [snapshot, setSnapshot] = useState<MetricsSnapshot>(() => createDemoSnapshot());
 
   useEffect(() => {
@@ -286,14 +286,14 @@ export function SettingsApp() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="nav-section-label">监控偏好设置</div>
+        <div className="nav-section-label">偏好设置</div>
         <button
           type="button"
           className={`nav-item ${section === "overlay" ? "active" : ""}`}
           onClick={() => setSection("overlay")}
         >
           <Layers size={15} />
-          <span>悬浮与任务栏</span>
+          <span>外观</span>
         </button>
         <button
           type="button"
@@ -301,7 +301,7 @@ export function SettingsApp() {
           onClick={() => setSection("sampling")}
         >
           <Gauge size={15} />
-          <span>采集与单位</span>
+          <span>采集</span>
         </button>
         <button
           type="button"
@@ -309,7 +309,7 @@ export function SettingsApp() {
           onClick={() => setSection("alerts")}
         >
           <Bell size={15} />
-          <span>阈值告警</span>
+          <span>告警</span>
         </button>
         <button
           type="button"
@@ -317,13 +317,13 @@ export function SettingsApp() {
           onClick={() => setSection("system")}
         >
           <Power size={15} />
-          <span>权限与自启动</span>
+          <span>系统</span>
         </button>
 
         <div className="sidebar-footer">
           <div className="sidecar-pill">
             <span className="dot-live" />
-            <span>{savedNotice ? "已实时同步引擎" : "修改即时生效"}</span>
+            <span>{savedNotice ? "已保存" : "实时生效"}</span>
           </div>
         </div>
       </aside>
@@ -332,21 +332,14 @@ export function SettingsApp() {
         {section === "overlay" && (
           <>
             <div className="page-header">
-              <div>
-                <div className="page-title">悬浮窗与任务栏外观</div>
-                <div className="page-subtitle">
-                  原生 Rust + tiny-skia 绘制参数，修改后无需重启插件
-                </div>
-              </div>
-              <span className="badge accent">实时热更新</span>
+              <div className="page-title">外观</div>
             </div>
 
-            {/* 实时预览台（同步反映自定义槽位、前缀、布局与透明底色） */}
             <div className="preview-stage">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
                 <div>
                   <div style={{ fontSize: 11, color: "var(--text-tertiary)", marginBottom: 6 }}>
-                    桌面悬浮窗预览（透明度 {Math.round(config.opacity * 100)}%）
+                    悬浮窗 · {Math.round(config.opacity * 100)}%
                   </div>
                   <div className="native-capsule mono" style={{ opacity: config.opacity }}>
                     {config.floatingLayout === "horizontal" ? (
@@ -391,20 +384,7 @@ export function SettingsApp() {
 
                 <div style={{ flex: 1, minWidth: 260 }}>
                   <div style={{ fontSize: 11, color: "var(--text-tertiary)", marginBottom: 6 }}>
-                    Windows 任务栏贴合条预览（
-                    {config.taskbarMonitor === "secondary" ? "副屏" : "主屏"} ·{" "}
-                    {config.taskbarPosition === "left"
-                      ? "任务栏最左侧"
-                      : config.taskbarPosition === "custom"
-                      ? "自由拖拽定位"
-                      : "系统托盘左侧"}
-                    ·{" "}
-                    {config.taskbarBgMode === "transparent"
-                      ? "透明背景"
-                      : config.taskbarBgMode === "custom"
-                      ? `自定义 ${Math.round(config.taskbarBgOpacity * 100)}%`
-                      : "主题底色"}
-                    ）
+                    任务栏 · {config.taskbarMonitor === "secondary" ? "副屏" : "主屏"}
                   </div>
                   <div
                     className="native-taskbar-mock"
@@ -469,10 +449,7 @@ export function SettingsApp() {
               <div className="settings-card">
                 <div className="settings-card-left">
                   <Monitor size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">桌面悬浮窗</div>
-                    <div className="settings-desc">开启独立的原生无边框监控浮窗</div>
-                  </div>
+                  <div className="settings-label">桌面悬浮窗</div>
                 </div>
                 <WinToggleSwitch
                   checked={config.showFloating}
@@ -480,13 +457,89 @@ export function SettingsApp() {
                 />
               </div>
 
+              {config.showFloating && (
+                <>
+                  <div className="settings-card">
+                    <div className="settings-card-left">
+                      <Monitor size={16} className="settings-icon" />
+                      <div>
+                        <div className="settings-label">靠边缩为圆球</div>
+                        <div className="settings-desc">拖至左右边缘收缩，拖离恢复</div>
+                      </div>
+                    </div>
+                    <WinToggleSwitch
+                      checked={config.edgeDockBall}
+                      onChange={(v) => updateConfig({ edgeDockBall: v })}
+                    />
+                  </div>
+
+                  <div className="settings-card">
+                    <div className="settings-card-left">
+                      <Sliders size={16} className="settings-icon" />
+                      <div className="settings-label">悬浮窗布局</div>
+                    </div>
+                    <FluentSelect
+                      value={config.floatingLayout}
+                      options={[
+                        { value: "compact", label: "紧凑 2×2" },
+                        { value: "detailed", label: "详细 4 行" },
+                        { value: "horizontal", label: "横向单行" },
+                      ]}
+                      onChange={(v) => updateConfig({ floatingLayout: v as FloatingLayout })}
+                    />
+                  </div>
+
+                  <div className="settings-card">
+                    <div className="settings-card-left">
+                      <Layers size={16} className="settings-icon" />
+                      <div>
+                        <div className="settings-label">不透明度</div>
+                        <div className="settings-desc">{Math.round(config.opacity * 100)}%</div>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      className="range-input"
+                      min={40}
+                      max={100}
+                      value={Math.round(config.opacity * 100)}
+                      onChange={(e) =>
+                        updateConfig({ opacity: Number(e.target.value) / 100 })
+                      }
+                    />
+                  </div>
+
+                  <div className="settings-card">
+                    <div className="settings-card-left">
+                      <MousePointerClick size={16} className="settings-icon" />
+                      <div>
+                        <div className="settings-label">鼠标穿透</div>
+                        <div className="settings-desc">按住 Ctrl 可临时操作</div>
+                      </div>
+                    </div>
+                    <WinToggleSwitch
+                      checked={config.clickThrough}
+                      onChange={(v) => updateConfig({ clickThrough: v })}
+                    />
+                  </div>
+
+                  <div className="settings-card">
+                    <div className="settings-card-left">
+                      <Lock size={16} className="settings-icon" />
+                      <div className="settings-label">锁定位置</div>
+                    </div>
+                    <WinToggleSwitch
+                      checked={config.lockPosition}
+                      onChange={(v) => updateConfig({ lockPosition: v })}
+                    />
+                  </div>
+                </>
+              )}
+
               <div className="settings-card">
                 <div className="settings-card-left">
                   <TvMinimal size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">任务栏贴合条</div>
-                    <div className="settings-desc">支持最左侧、托盘左侧或自由拖拽定位显示网速与负载</div>
-                  </div>
+                  <div className="settings-label">任务栏监视条</div>
                 </div>
                 <WinToggleSwitch
                   checked={config.showTaskbar}
@@ -494,160 +547,131 @@ export function SettingsApp() {
                 />
               </div>
 
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <LayoutGrid size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">任务栏监视条样式</div>
-                    <div className="settings-desc">悬停可查看详情弹卡，右键可直接切换样式与网卡</div>
+              {config.showTaskbar && (
+                <>
+                  <div className="settings-card">
+                    <div className="settings-card-left">
+                      <LayoutGrid size={16} className="settings-icon" />
+                      <div className="settings-label">任务栏样式</div>
+                    </div>
+                    <FluentSelect
+                      value={config.taskbarLayout}
+                      options={[
+                        { value: "standard", label: "双行标准" },
+                        { value: "net_only", label: "仅网速" },
+                        { value: "horizontal", label: "单行横向" },
+                      ]}
+                      onChange={(v) => updateConfig({ taskbarLayout: v as TaskbarLayout })}
+                    />
                   </div>
-                </div>
-                <FluentSelect
-                  value={config.taskbarLayout}
-                  options={[
-                    { value: "standard", label: "标准双行（网速 + CPU/MEM）" },
-                    { value: "net_only", label: "极简双行（仅网速）" },
-                    { value: "horizontal", label: "单行横向" },
-                  ]}
-                  onChange={(v) => updateConfig({ taskbarLayout: v as TaskbarLayout })}
-                />
-              </div>
 
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <Sliders size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">任务栏显示位置与水平偏移</div>
-                    <div className="settings-desc">自由拖拽模式下可直接拖动任务栏条定位</div>
+                  <div className="settings-card">
+                    <div className="settings-card-left">
+                      <Sliders size={16} className="settings-icon" />
+                      <div className="settings-label">任务栏位置</div>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <FluentSelect
+                        value={config.taskbarPosition}
+                        options={[
+                          { value: "left", label: "最左侧" },
+                          { value: "right", label: "托盘左侧" },
+                          { value: "custom", label: "自由拖拽" },
+                        ]}
+                        onChange={(v) => updateConfig({ taskbarPosition: v as TaskbarPosition })}
+                      />
+                      {config.taskbarPosition !== "custom" && (
+                        <input
+                          type="number"
+                          className="num-input"
+                          min={-400}
+                          max={1200}
+                          step={4}
+                          value={config.taskbarOffsetX}
+                          onChange={(e) =>
+                            updateConfig({ taskbarOffsetX: Number(e.target.value) || 0 })
+                          }
+                        />
+                      )}
+                    </div>
                   </div>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <FluentSelect
-                    value={config.taskbarPosition}
-                    options={[
-                      { value: "left", label: "任务栏最左侧" },
-                      { value: "right", label: "系统托盘左侧" },
-                      { value: "custom", label: "自由拖拽定位" },
-                    ]}
-                    onChange={(v) => updateConfig({ taskbarPosition: v as TaskbarPosition })}
-                  />
-                  {config.taskbarPosition !== "custom" && (
-                    <input
-                      type="number"
-                      className="num-input"
-                      min={-400}
-                      max={1200}
-                      step={4}
-                      value={config.taskbarOffsetX}
-                      onChange={(e) =>
-                        updateConfig({ taskbarOffsetX: Number(e.target.value) || 0 })
+
+                  <div className="settings-card">
+                    <div className="settings-card-left">
+                      <Monitor size={16} className="settings-icon" />
+                      <div className="settings-label">所在显示器</div>
+                    </div>
+                    <FluentSelect
+                      value={config.taskbarMonitor}
+                      options={[
+                        { value: "primary", label: "主屏" },
+                        { value: "secondary", label: "副屏" },
+                      ]}
+                      onChange={(v) =>
+                        updateConfig({
+                          taskbarMonitor: v === "secondary" ? "secondary" : "primary",
+                        })
                       }
                     />
-                  )}
-                </div>
-              </div>
-
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <Monitor size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">任务栏所在显示器</div>
-                    <div className="settings-desc">多屏环境下可选择贴合主屏任务栏或副屏任务栏</div>
                   </div>
-                </div>
-                <FluentSelect
-                  value={config.taskbarMonitor}
-                  options={[
-                    { value: "primary", label: "主屏任务栏" },
-                    { value: "secondary", label: "副屏任务栏" },
-                  ]}
-                  onChange={(v) =>
-                    updateConfig({
-                      taskbarMonitor: v === "secondary" ? "secondary" : "primary",
-                    })
-                  }
-                />
-              </div>
 
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <Layers size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">任务栏背景样式</div>
-                    <div className="settings-desc">支持完全透明、跟随主题底色或自定义背景色与透明度</div>
-                  </div>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <FluentSelect
-                    value={config.taskbarBgMode}
-                    options={[
-                      { value: "transparent", label: "完全透明" },
-                      { value: "auto", label: "跟随深浅色主题" },
-                      { value: "custom", label: "自定义颜色" },
-                    ]}
-                    onChange={(v) =>
-                      updateConfig({
-                        taskbarBgMode: v as TaskbarBgMode,
-                        taskbarBgOpacity:
-                          v === "transparent"
-                            ? 0
-                            : config.taskbarBgOpacity <= 0.01
-                            ? 0.82
-                            : config.taskbarBgOpacity,
-                      })
-                    }
-                  />
-                  {config.taskbarBgMode === "custom" && (
-                    <>
-                      <input
-                        type="color"
-                        className="color-input"
-                        value={config.taskbarBgColor}
-                        onChange={(e) => updateConfig({ taskbarBgColor: e.target.value })}
-                      />
-                      <input
-                        type="range"
-                        className="range-input"
-                        min={0}
-                        max={100}
-                        value={Math.round(config.taskbarBgOpacity * 100)}
-                        onChange={(e) =>
-                          updateConfig({ taskbarBgOpacity: Number(e.target.value) / 100 })
+                  <div className="settings-card">
+                    <div className="settings-card-left">
+                      <Layers size={16} className="settings-icon" />
+                      <div className="settings-label">任务栏背景</div>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <FluentSelect
+                        value={config.taskbarBgMode}
+                        options={[
+                          { value: "transparent", label: "透明" },
+                          { value: "auto", label: "跟随主题" },
+                          { value: "custom", label: "自定义" },
+                        ]}
+                        onChange={(v) =>
+                          updateConfig({
+                            taskbarBgMode: v as TaskbarBgMode,
+                            taskbarBgOpacity:
+                              v === "transparent"
+                                ? 0
+                                : config.taskbarBgOpacity <= 0.01
+                                ? 0.82
+                                : config.taskbarBgOpacity,
+                          })
                         }
                       />
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <Sliders size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">悬浮窗布局样式</div>
-                    <div className="settings-desc">在紧凑 2×2、详细 4 行与横向单行之间切换</div>
+                      {config.taskbarBgMode === "custom" && (
+                        <>
+                          <input
+                            type="color"
+                            className="color-input"
+                            value={config.taskbarBgColor}
+                            onChange={(e) => updateConfig({ taskbarBgColor: e.target.value })}
+                          />
+                          <input
+                            type="range"
+                            className="range-input"
+                            min={0}
+                            max={100}
+                            value={Math.round(config.taskbarBgOpacity * 100)}
+                            onChange={(e) =>
+                              updateConfig({ taskbarBgOpacity: Number(e.target.value) / 100 })
+                            }
+                          />
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
-                <FluentSelect
-                  value={config.floatingLayout}
-                  options={[
-                    { value: "compact", label: "紧凑 2×2 网格" },
-                    { value: "detailed", label: "详细 4 行面板" },
-                    { value: "horizontal", label: "横向单行胶囊" },
-                  ]}
-                  onChange={(v) => updateConfig({ floatingLayout: v as FloatingLayout })}
-                />
-              </div>
+                </>
+              )}
 
               <div className="settings-card-col">
                 <div className="card-row-between">
                   <div className="settings-card-left">
                     <LayoutGrid size={16} className="settings-icon" />
                     <div>
-                      <div className="settings-label">自定义展示项与前缀文字</div>
-                      <div className="settings-desc">
-                        自由替换为 GPU / 磁盘 / 温度等指标，并修改前缀（如 MEM → 内存）；插件自动对齐上下前缀与宽度
-                      </div>
+                      <div className="settings-label">显示项与前缀</div>
+                      <div className="settings-desc">留空使用默认前缀</div>
                     </div>
                   </div>
                   <button
@@ -661,7 +685,7 @@ export function SettingsApp() {
                     }
                   >
                     <RotateCcw size={13} />
-                    <span>恢复默认</span>
+                    <span>重置</span>
                   </button>
                 </div>
 
@@ -695,7 +719,6 @@ export function SettingsApp() {
                             maxLength={8}
                             value={customLabel}
                             placeholder={defaultPrefixFor(metric)}
-                            title="留空则使用默认前缀，支持中文或英文（最多 8 字）"
                             onChange={(e) => {
                               const val = e.target.value;
                               const nextLabels = { ...(config.metricLabels ?? {}) };
@@ -713,54 +736,6 @@ export function SettingsApp() {
                   })}
                 </div>
               </div>
-
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <Layers size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">悬浮窗不透明度</div>
-                    <div className="settings-desc">当前 {Math.round(config.opacity * 100)}%（支持 40%–100%）</div>
-                  </div>
-                </div>
-                <input
-                  type="range"
-                  className="range-input"
-                  min={40}
-                  max={100}
-                  value={Math.round(config.opacity * 100)}
-                  onChange={(e) =>
-                    updateConfig({ opacity: Number(e.target.value) / 100 })
-                  }
-                />
-              </div>
-
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <MousePointerClick size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">鼠标穿透模式</div>
-                    <div className="settings-desc">默认忽略鼠标点击，按住 Ctrl 键临时恢复拖拽与右键菜单</div>
-                  </div>
-                </div>
-                <WinToggleSwitch
-                  checked={config.clickThrough}
-                  onChange={(v) => updateConfig({ clickThrough: v })}
-                />
-              </div>
-
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <Lock size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">锁定悬浮窗位置</div>
-                    <div className="settings-desc">防止日常操作误拖移监控浮窗</div>
-                  </div>
-                </div>
-                <WinToggleSwitch
-                  checked={config.lockPosition}
-                  onChange={(v) => updateConfig({ lockPosition: v })}
-                />
-              </div>
             </div>
           </>
         )}
@@ -768,29 +743,21 @@ export function SettingsApp() {
         {section === "sampling" && (
           <>
             <div className="page-header">
-              <div>
-                <div className="page-title">采集频率与单位格式</div>
-                <div className="page-subtitle">
-                  调整 Rust Sidecar 采样间隔、网速单位及监听网卡
-                </div>
-              </div>
+              <div className="page-title">采集</div>
             </div>
 
             <div className="settings-stack">
               <div className="settings-card">
                 <div className="settings-card-left">
                   <Gauge size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">采样刷新周期</div>
-                    <div className="settings-desc">默认 1000 ms，降低频率可进一步减少 CPU 唤醒</div>
-                  </div>
+                  <div className="settings-label">刷新频率</div>
                 </div>
                 <FluentSelect
                   value={String(config.refreshMs)}
                   options={[
-                    { value: "500", label: "500 ms（高灵敏）" },
-                    { value: "1000", label: "1000 ms（推荐）" },
-                    { value: "2000", label: "2000 ms（节能）" },
+                    { value: "500", label: "500 ms" },
+                    { value: "1000", label: "1000 ms" },
+                    { value: "2000", label: "2000 ms" },
                   ]}
                   onChange={(v) => updateConfig({ refreshMs: Number(v) })}
                 />
@@ -799,16 +766,13 @@ export function SettingsApp() {
               <div className="settings-card">
                 <div className="settings-card-left">
                   <Wifi size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">网速显示单位</div>
-                    <div className="settings-desc">按字节（KB/s、MB/s）或按比特（Kb/s、Mb/s）换算</div>
-                  </div>
+                  <div className="settings-label">网速单位</div>
                 </div>
                 <FluentSelect
                   value={config.speedUnit}
                   options={[
-                    { value: "bytes", label: "字节/秒 (MB/s)" },
-                    { value: "bits", label: "比特/秒 (Mb/s)" },
+                    { value: "bytes", label: "MB/s (字节)" },
+                    { value: "bits", label: "Mb/s (比特)" },
                   ]}
                   onChange={(v) => updateConfig({ speedUnit: v as SpeedUnit })}
                 />
@@ -817,17 +781,11 @@ export function SettingsApp() {
               <div className="settings-card">
                 <div className="settings-card-left">
                   <Wifi size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">多网卡流量统计模式</div>
-                    <div className="settings-desc">
-                      「全部网卡汇总」累加所有非回环网卡；若开启 VPN/虚拟网卡出现双倍统计，建议切换「自动选最活跃网卡」或指定物理网卡
-                    </div>
-                  </div>
+                  <div className="settings-label">监听网卡</div>
                 </div>
                 <FluentSelect
                   value={config.netInterface}
                   options={[
-                    { value: "all", label: "全部网卡汇总" },
                     {
                       value: "auto",
                       label:
@@ -835,8 +793,9 @@ export function SettingsApp() {
                         activeInterface &&
                         activeInterface !== "all"
                           ? `自动 (${activeInterface})`
-                          : "自动选最活跃网卡",
+                          : "自动",
                     },
+                    { value: "all", label: "全部汇总" },
                     ...interfaces.map((name) => ({ value: name, label: name })),
                   ]}
                   onChange={(v) => updateConfig({ netInterface: v })}
@@ -846,10 +805,7 @@ export function SettingsApp() {
               <div className="settings-card">
                 <div className="settings-card-left">
                   <Monitor size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">全屏应用自动隐藏</div>
-                    <div className="settings-desc">响应 Lukit 全屏状态广播，游戏或演示时自动避让</div>
-                  </div>
+                  <div className="settings-label">全屏自动隐藏</div>
                 </div>
                 <WinToggleSwitch
                   checked={config.hideOnFullscreen}
@@ -863,12 +819,7 @@ export function SettingsApp() {
         {section === "alerts" && (
           <>
             <div className="page-header">
-              <div>
-                <div className="page-title">资源超阈值告警</div>
-                <div className="page-subtitle">
-                  超过设定阈值时通过 Lukit 宿主发送系统级通知（内置 60 秒冷却防打扰）
-                </div>
-              </div>
+              <div className="page-title">告警</div>
             </div>
 
             <div className="settings-stack">
@@ -876,8 +827,8 @@ export function SettingsApp() {
                 <div className="settings-card-left">
                   <Bell size={16} className="settings-icon" />
                   <div>
-                    <div className="settings-label">启用超阈值系统通知</div>
-                    <div className="settings-desc">CPU、内存或温度持续超标时发出提醒</div>
+                    <div className="settings-label">超阈值通知</div>
+                    <div className="settings-desc">同类告警 60 秒冷却</div>
                   </div>
                 </div>
                 <WinToggleSwitch
@@ -886,65 +837,60 @@ export function SettingsApp() {
                 />
               </div>
 
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <Gauge size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">CPU 占用告警阈值 (%)</div>
-                    <div className="settings-desc">推荐范围 80% – 95%</div>
+              {config.alertEnabled && (
+                <>
+                  <div className="settings-card">
+                    <div className="settings-card-left">
+                      <Gauge size={16} className="settings-icon" />
+                      <div className="settings-label">CPU 阈值 (%)</div>
+                    </div>
+                    <input
+                      type="number"
+                      className="num-input"
+                      min={50}
+                      max={100}
+                      value={config.cpuAlertThreshold}
+                      onChange={(e) =>
+                        updateConfig({ cpuAlertThreshold: Number(e.target.value) || 90 })
+                      }
+                    />
                   </div>
-                </div>
-                <input
-                  type="number"
-                  className="num-input"
-                  min={50}
-                  max={100}
-                  value={config.cpuAlertThreshold}
-                  onChange={(e) =>
-                    updateConfig({ cpuAlertThreshold: Number(e.target.value) || 90 })
-                  }
-                />
-              </div>
 
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <Gauge size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">内存占用告警阈值 (%)</div>
-                    <div className="settings-desc">推荐范围 85% – 95%</div>
+                  <div className="settings-card">
+                    <div className="settings-card-left">
+                      <Gauge size={16} className="settings-icon" />
+                      <div className="settings-label">内存阈值 (%)</div>
+                    </div>
+                    <input
+                      type="number"
+                      className="num-input"
+                      min={50}
+                      max={100}
+                      value={config.memAlertThreshold}
+                      onChange={(e) =>
+                        updateConfig({ memAlertThreshold: Number(e.target.value) || 90 })
+                      }
+                    />
                   </div>
-                </div>
-                <input
-                  type="number"
-                  className="num-input"
-                  min={50}
-                  max={100}
-                  value={config.memAlertThreshold}
-                  onChange={(e) =>
-                    updateConfig({ memAlertThreshold: Number(e.target.value) || 90 })
-                  }
-                />
-              </div>
 
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <Gauge size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">CPU 温度告警阈值 (°C)</div>
-                    <div className="settings-desc">需硬件传感器可读（Windows 建议以管理员权限运行 Lukit）</div>
+                  <div className="settings-card">
+                    <div className="settings-card-left">
+                      <Gauge size={16} className="settings-icon" />
+                      <div className="settings-label">温度阈值 (°C)</div>
+                    </div>
+                    <input
+                      type="number"
+                      className="num-input"
+                      min={55}
+                      max={105}
+                      value={config.tempAlertThreshold}
+                      onChange={(e) =>
+                        updateConfig({ tempAlertThreshold: Number(e.target.value) || 85 })
+                      }
+                    />
                   </div>
-                </div>
-                <input
-                  type="number"
-                  className="num-input"
-                  min={55}
-                  max={105}
-                  value={config.tempAlertThreshold}
-                  onChange={(e) =>
-                    updateConfig({ tempAlertThreshold: Number(e.target.value) || 85 })
-                  }
-                />
-              </div>
+                </>
+              )}
             </div>
           </>
         )}
@@ -952,12 +898,7 @@ export function SettingsApp() {
         {section === "system" && (
           <>
             <div className="page-header">
-              <div>
-                <div className="page-title">运行权限与随宿主自启动</div>
-                <div className="page-subtitle">
-                  由 Lukit 宿主统一托管 Sidecar 生命周期，宿主退出时自动清理零残留
-                </div>
-              </div>
+              <div className="page-title">系统</div>
             </div>
 
             <div className="settings-stack">
@@ -965,9 +906,9 @@ export function SettingsApp() {
                 <div className="settings-card-left">
                   <Power size={16} className="settings-icon" />
                   <div>
-                    <div className="settings-label">随 Lukit 启动自动拉起监控引擎</div>
+                    <div className="settings-label">开机自启动</div>
                     <div className="settings-desc">
-                      当前状态：{autostart.enabled ? "已授权自启动（仅拉起 Sidecar，不弹窗）" : "未在宿主设置中开启"}
+                      {autostart.enabled ? "已开启" : "未开启"}
                     </div>
                   </div>
                 </div>
@@ -976,7 +917,7 @@ export function SettingsApp() {
                   className="btn primary"
                   onClick={handleOpenAutostartSettings}
                 >
-                  前往宿主管理
+                  管理
                 </button>
               </div>
 
@@ -984,14 +925,14 @@ export function SettingsApp() {
                 <div className="settings-card-left">
                   <ShieldCheck size={16} className="settings-icon" />
                   <div>
-                    <div className="settings-label">硬件传感器采集权限</div>
+                    <div className="settings-label">管理员权限</div>
                     <div className="settings-desc">
-                      当前状态：{privilege.elevated ? "管理员权限（支持完整硬件温度读取）" : "标准用户权限（CPU/内存/网速可用，部分主板传感器受限）"}
+                      {privilege.elevated ? "支持完整传感器" : "部分温度传感器受限"}
                     </div>
                   </div>
                 </div>
                 <span className={`badge ${privilege.elevated ? "ok" : "warn"}`}>
-                  {privilege.elevated ? "已提权" : "标准权限"}
+                  {privilege.elevated ? "已提权" : "标准"}
                 </span>
               </div>
             </div>

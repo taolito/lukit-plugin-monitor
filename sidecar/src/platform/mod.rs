@@ -19,6 +19,7 @@ pub enum ShellAction {
     ToggleTaskbar,
     ToggleLock,
     ToggleClickThrough,
+    ToggleEdgeDockBall,
     CycleLayout,
     ResetTodayTraffic,
     SaveFloatingPosition(i32, i32),

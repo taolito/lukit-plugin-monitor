@@ -1,7 +1,7 @@
 {
   "id": "lukit-plugin-monitor",
   "name": "性能监视器",
-  "version": "0.1.14",
+  "version": "0.1.21",
   "description": "对标 TrafficMonitor 的轻量跨平台系统性能监视器，Rust 原生零 WebView 悬浮窗与任务栏条，支持网速、CPU、内存、磁盘、进程排行与历史流量统计",
   "detailDescription": "性能监视器采用 **Rust 共享采集与 `tiny-skia` 原生矢量绘制引擎 + 按需加载的 Fluent 2 主面板** 混合架构：常驻态仅运行单个低占用 Rust Sidecar（0 个常驻 WebView），支持桌面悬浮窗、任务栏贴合条、按住 Ctrl 临时解除鼠标穿透、全屏游戏自动避让、独立托盘摘要、实时折线图、Top 进程排行、今日/本月流量统计与超阈值系统通知。",
   "author": "taolito",
