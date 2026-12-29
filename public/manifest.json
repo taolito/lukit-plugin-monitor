@@ -92,7 +92,7 @@
     {
       "id": "settings",
       "title": "监控偏好设置",
-      "kind": "settings",
+      "kind": "main",
       "route": "/settings",
       "shortcut": {
         "allow": true
