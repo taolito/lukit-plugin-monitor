@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   Bell,
   Gauge,
   Layers,
@@ -215,7 +216,13 @@ function NumberInput({
   );
 }
 
-function SettingsView({ session }: { session: MonitorSession }) {
+function SettingsView({
+  session,
+  onBack,
+}: {
+  session: MonitorSession;
+  onBack?: () => void;
+}) {
   const { config, snapshot, privilege, autostart, savedNotice, updateConfig } = session;
   const [section, setSection] = useState<SectionId>(parseInitialSection);
   const runtime = isLukitRuntime();
@@ -275,6 +282,12 @@ function SettingsView({ session }: { session: MonitorSession }) {
   return (
     <div className="app-shell">
       <aside className="sidebar">
+        {onBack && (
+          <button type="button" className="nav-back-btn" onClick={onBack}>
+            <ArrowLeft size={14} />
+            <span>返回监控</span>
+          </button>
+        )}
         <div className="nav-section-label">偏好设置</div>
         <button
           type="button"
@@ -539,223 +552,247 @@ const SettingsFormPane = memo(function SettingsFormPane({
       {section === "overlay" && (
 
             <div className="settings-stack">
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <Monitor size={16} className="settings-icon" />
-                  <div className="settings-label">桌面悬浮窗</div>
+              <div className={`settings-group ${config.showFloating ? "expanded" : ""}`}>
+                <div className="settings-group-header">
+                  <div className="settings-card-left">
+                    <Monitor size={16} className="settings-icon" />
+                    <div className="settings-label">桌面悬浮窗</div>
+                  </div>
+                  <WinToggleSwitch
+                    checked={config.showFloating}
+                    onChange={(v) => updateConfig({ showFloating: v })}
+                  />
                 </div>
-                <WinToggleSwitch
-                  checked={config.showFloating}
-                  onChange={(v) => updateConfig({ showFloating: v })}
-                />
-              </div>
 
-              {config.showFloating && (
-                <>
-                  <div className="settings-card">
-                    <div className="settings-card-left">
-                      <Pin size={16} className="settings-icon" />
-                      <div className="settings-label">悬浮窗置顶</div>
-                    </div>
-                    <WinToggleSwitch
-                      checked={config.alwaysOnTop}
-                      onChange={(v) => updateConfig({ alwaysOnTop: v })}
-                    />
-                  </div>
-
-                  <div className="settings-card">
-                    <div className="settings-card-left">
-                      <Monitor size={16} className="settings-icon" />
-                      <div>
-                        <div className="settings-label">靠边缩为圆球</div>
-                        <div className="settings-desc">拖至左右边缘收缩，拖离恢复</div>
+                {config.showFloating && (
+                  <div className="settings-group-children">
+                    <div className="settings-sub-row">
+                      <div className="settings-card-left">
+                        <Pin size={14} className="settings-icon" />
+                        <div className="settings-sub-label">悬浮窗置顶</div>
                       </div>
-                    </div>
-                    <WinToggleSwitch
-                      checked={config.edgeDockBall}
-                      onChange={(v) => updateConfig({ edgeDockBall: v })}
-                    />
-                  </div>
-
-                  <div className="settings-card">
-                    <div className="settings-card-left">
-                      <Sliders size={16} className="settings-icon" />
-                      <div className="settings-label">悬浮窗布局</div>
-                    </div>
-                    <FluentSelect
-                      value={config.floatingLayout}
-                      options={FLOATING_LAYOUT_OPTIONS}
-                      onChange={(v) => updateConfig({ floatingLayout: v as FloatingLayout })}
-                    />
-                  </div>
-
-                  <div className="settings-card">
-                    <div className="settings-card-left">
-                      <Layers size={16} className="settings-icon" />
-                      <div>
-                        <div className="settings-label">不透明度</div>
-                        <div className="settings-desc">{Math.round(config.opacity * 100)}%</div>
-                      </div>
-                    </div>
-                    <input
-                      type="range"
-                      className="range-input"
-                      min={35}
-                      max={100}
-                      value={Math.round(config.opacity * 100)}
-                      onChange={(e) =>
-                        updateConfig(
-                          { opacity: Number(e.target.value) / 100 },
-                          { debounceMs: 120 }
-                        )
-                      }
-                    />
-                  </div>
-
-                  <div className="settings-card">
-                    <div className="settings-card-left">
-                      <MousePointerClick size={16} className="settings-icon" />
-                      <div>
-                        <div className="settings-label">鼠标穿透</div>
-                        <div className="settings-desc">按住 Ctrl 可临时操作</div>
-                      </div>
-                    </div>
-                    <WinToggleSwitch
-                      checked={config.clickThrough}
-                      onChange={(v) => updateConfig({ clickThrough: v })}
-                    />
-                  </div>
-
-                  <div className="settings-card">
-                    <div className="settings-card-left">
-                      <Lock size={16} className="settings-icon" />
-                      <div className="settings-label">锁定位置</div>
-                    </div>
-                    <WinToggleSwitch
-                      checked={config.lockPosition}
-                      onChange={(v) => updateConfig({ lockPosition: v })}
-                    />
-                  </div>
-                </>
-              )}
-
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <TvMinimal size={16} className="settings-icon" />
-                  <div className="settings-label">任务栏监视条</div>
-                </div>
-                <WinToggleSwitch
-                  checked={config.showTaskbar}
-                  onChange={(v) => updateConfig({ showTaskbar: v })}
-                />
-              </div>
-
-              {config.showTaskbar && (
-                <>
-                  <div className="settings-card">
-                    <div className="settings-card-left">
-                      <LayoutGrid size={16} className="settings-icon" />
-                      <div className="settings-label">任务栏样式</div>
-                    </div>
-                    <FluentSelect
-                      value={config.taskbarLayout}
-                      options={TASKBAR_LAYOUT_OPTIONS}
-                      onChange={(v) => updateConfig({ taskbarLayout: v as TaskbarLayout })}
-                    />
-                  </div>
-
-                  <div className="settings-card">
-                    <div className="settings-card-left">
-                      <Sliders size={16} className="settings-icon" />
-                      <div className="settings-label">任务栏位置</div>
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <FluentSelect
-                        value={config.taskbarPosition}
-                        options={TASKBAR_POSITION_OPTIONS}
-                        onChange={(v) => updateConfig({ taskbarPosition: v as TaskbarPosition })}
+                      <WinToggleSwitch
+                        checked={config.alwaysOnTop}
+                        onChange={(v) => updateConfig({ alwaysOnTop: v })}
                       />
-                      {config.taskbarPosition !== "custom" && (
-                        <NumberInput
-                          value={config.taskbarOffsetX}
-                          min={-400}
-                          max={1200}
-                          step={4}
-                          onCommit={(v) => updateConfig({ taskbarOffsetX: v }, { debounceMs: 120 })}
+                    </div>
+
+                    <div className="settings-sub-row">
+                      <div className="settings-card-left">
+                        <Monitor size={14} className="settings-icon" />
+                        <div>
+                          <div className="settings-sub-label">靠边缩为圆球</div>
+                          <div className="settings-desc">拖至左右边缘收缩，拖离恢复</div>
+                        </div>
+                      </div>
+                      <WinToggleSwitch
+                        checked={config.edgeDockBall}
+                        onChange={(v) => updateConfig({ edgeDockBall: v })}
+                      />
+                    </div>
+
+                    <div className="settings-sub-row">
+                      <div className="settings-card-left">
+                        <Sliders size={14} className="settings-icon" />
+                        <div className="settings-sub-label">悬浮窗布局</div>
+                      </div>
+                      <FluentSelect
+                        value={config.floatingLayout}
+                        options={FLOATING_LAYOUT_OPTIONS}
+                        onChange={(v) => updateConfig({ floatingLayout: v as FloatingLayout })}
+                      />
+                    </div>
+
+                    <div className="settings-sub-row">
+                      <div className="settings-card-left">
+                        <Layers size={14} className="settings-icon" />
+                        <div>
+                          <div className="settings-sub-label">不透明度</div>
+                          <div className="settings-desc">{Math.round(config.opacity * 100)}%</div>
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        className="range-input"
+                        min={35}
+                        max={100}
+                        value={Math.round(config.opacity * 100)}
+                        onChange={(e) =>
+                          updateConfig(
+                            { opacity: Number(e.target.value) / 100 },
+                            { debounceMs: 120 }
+                          )
+                        }
+                      />
+                    </div>
+
+                    <div className="settings-sub-row">
+                      <div className="settings-card-left">
+                        <MousePointerClick size={14} className="settings-icon" />
+                        <div>
+                          <div className="settings-sub-label">鼠标穿透</div>
+                          <div className="settings-desc">按住 Ctrl 可临时操作</div>
+                        </div>
+                      </div>
+                      <WinToggleSwitch
+                        checked={config.clickThrough}
+                        onChange={(v) => updateConfig({ clickThrough: v })}
+                      />
+                    </div>
+
+                    <div className="settings-sub-row">
+                      <div className="settings-card-left">
+                        <Lock size={14} className="settings-icon" />
+                        <div className="settings-sub-label">锁定位置</div>
+                      </div>
+                      <WinToggleSwitch
+                        checked={config.lockPosition}
+                        onChange={(v) => updateConfig({ lockPosition: v })}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className={`settings-group ${config.showTaskbar ? "expanded" : ""}`}>
+                <div className="settings-group-header">
+                  <div className="settings-card-left">
+                    <TvMinimal size={16} className="settings-icon" />
+                    <div className="settings-label">任务栏监视条</div>
+                  </div>
+                  <WinToggleSwitch
+                    checked={config.showTaskbar}
+                    onChange={(v) => updateConfig({ showTaskbar: v })}
+                  />
+                </div>
+
+                {config.showTaskbar && (
+                  <div className="settings-group-children">
+                    <div className="settings-sub-row">
+                      <div className="settings-card-left">
+                        <LayoutGrid size={14} className="settings-icon" />
+                        <div className="settings-sub-label">任务栏样式</div>
+                      </div>
+                      <FluentSelect
+                        value={config.taskbarLayout}
+                        options={TASKBAR_LAYOUT_OPTIONS}
+                        onChange={(v) => updateConfig({ taskbarLayout: v as TaskbarLayout })}
+                      />
+                    </div>
+
+                    <div className="settings-sub-item">
+                      <div className="settings-sub-row">
+                        <div className="settings-card-left">
+                          <Sliders size={14} className="settings-icon" />
+                          <div className="settings-sub-label">任务栏位置</div>
+                        </div>
+                        <FluentSelect
+                          value={config.taskbarPosition}
+                          options={TASKBAR_POSITION_OPTIONS}
+                          onChange={(v) => updateConfig({ taskbarPosition: v as TaskbarPosition })}
                         />
+                      </div>
+                      {config.taskbarPosition !== "custom" && (
+                        <div className="settings-sub-nested">
+                          <div className="settings-sub-nested-row">
+                            <div className="settings-sub-nested-label">水平偏移 (px)</div>
+                            <NumberInput
+                              value={config.taskbarOffsetX}
+                              min={-400}
+                              max={1200}
+                              step={4}
+                              onCommit={(v) =>
+                                updateConfig({ taskbarOffsetX: v }, { debounceMs: 120 })
+                              }
+                            />
+                          </div>
+                        </div>
                       )}
                     </div>
-                  </div>
 
-                  <div className="settings-card">
-                    <div className="settings-card-left">
-                      <Monitor size={16} className="settings-icon" />
-                      <div className="settings-label">所在显示器</div>
-                    </div>
-                    <FluentSelect
-                      value={config.taskbarMonitor}
-                      options={TASKBAR_MONITOR_OPTIONS}
-                      onChange={(v) =>
-                        updateConfig({
-                          taskbarMonitor: v === "secondary" ? "secondary" : "primary",
-                        })
-                      }
-                    />
-                  </div>
-
-                  <div className="settings-card">
-                    <div className="settings-card-left">
-                      <Layers size={16} className="settings-icon" />
-                      <div className="settings-label">任务栏背景</div>
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <div className="settings-sub-row">
+                      <div className="settings-card-left">
+                        <Monitor size={14} className="settings-icon" />
+                        <div className="settings-sub-label">所在显示器</div>
+                      </div>
                       <FluentSelect
-                        value={config.taskbarBgMode}
-                        options={TASKBAR_BG_MODE_OPTIONS}
+                        value={config.taskbarMonitor}
+                        options={TASKBAR_MONITOR_OPTIONS}
                         onChange={(v) =>
                           updateConfig({
-                            taskbarBgMode: v as TaskbarBgMode,
-                            taskbarBgOpacity:
-                              v === "transparent"
-                                ? 0
-                                : config.taskbarBgOpacity <= 0.01
-                                ? 0.82
-                                : config.taskbarBgOpacity,
+                            taskbarMonitor: v === "secondary" ? "secondary" : "primary",
                           })
                         }
                       />
+                    </div>
+
+                    <div className="settings-sub-item">
+                      <div className="settings-sub-row">
+                        <div className="settings-card-left">
+                          <Layers size={14} className="settings-icon" />
+                          <div className="settings-sub-label">任务栏背景</div>
+                        </div>
+                        <FluentSelect
+                          value={config.taskbarBgMode}
+                          options={TASKBAR_BG_MODE_OPTIONS}
+                          onChange={(v) =>
+                            updateConfig({
+                              taskbarBgMode: v as TaskbarBgMode,
+                              taskbarBgOpacity:
+                                v === "transparent"
+                                  ? 0
+                                  : config.taskbarBgOpacity <= 0.01
+                                  ? 0.82
+                                  : config.taskbarBgOpacity,
+                            })
+                          }
+                        />
+                      </div>
                       {config.taskbarBgMode === "custom" && (
-                        <>
-                          <input
-                            type="color"
-                            className="color-input"
-                            value={config.taskbarBgColor}
-                            onChange={(e) =>
-                              updateConfig(
-                                { taskbarBgColor: e.target.value },
-                                { debounceMs: 120 }
-                              )
-                            }
-                          />
-                          <input
-                            type="range"
-                            className="range-input"
-                            min={0}
-                            max={100}
-                            value={Math.round(config.taskbarBgOpacity * 100)}
-                            onChange={(e) =>
-                              updateConfig(
-                                { taskbarBgOpacity: Number(e.target.value) / 100 },
-                                { debounceMs: 120 }
-                              )
-                            }
-                          />
-                        </>
+                        <div className="settings-sub-nested">
+                          <div className="settings-sub-nested-row">
+                            <div>
+                              <div className="settings-sub-nested-label">自定义颜色与不透明度</div>
+                              <div className="settings-desc">
+                                {config.taskbarBgColor.toUpperCase()} ·{" "}
+                                {Math.round(config.taskbarBgOpacity * 100)}%
+                              </div>
+                            </div>
+                            <div className="settings-inline-controls">
+                              <input
+                                type="color"
+                                className="color-input"
+                                aria-label="自定义任务栏背景颜色"
+                                value={config.taskbarBgColor}
+                                onChange={(e) =>
+                                  updateConfig(
+                                    { taskbarBgColor: e.target.value },
+                                    { debounceMs: 120 }
+                                  )
+                                }
+                              />
+                              <input
+                                type="range"
+                                className="range-input"
+                                aria-label="自定义任务栏背景不透明度"
+                                min={0}
+                                max={100}
+                                value={Math.round(config.taskbarBgOpacity * 100)}
+                                onChange={(e) =>
+                                  updateConfig(
+                                    { taskbarBgOpacity: Number(e.target.value) / 100 },
+                                    { debounceMs: 120 }
+                                  )
+                                }
+                              />
+                            </div>
+                          </div>
+                        </div>
                       )}
                     </div>
                   </div>
-                </>
-              )}
+                )}
+              </div>
 
               <div className="settings-card">
                 <div className="settings-card-left">
@@ -902,62 +939,70 @@ const SettingsFormPane = memo(function SettingsFormPane({
             </div>
 
             <div className="settings-stack">
-              <div className="settings-card">
-                <div className="settings-card-left">
-                  <Bell size={16} className="settings-icon" />
-                  <div>
-                    <div className="settings-label">超阈值通知</div>
-                    <div className="settings-desc">同类告警 60 秒冷却</div>
+              <div className={`settings-group ${config.alertEnabled ? "expanded" : ""}`}>
+                <div className="settings-group-header">
+                  <div className="settings-card-left">
+                    <Bell size={16} className="settings-icon" />
+                    <div>
+                      <div className="settings-label">超阈值通知</div>
+                      <div className="settings-desc">同类告警 60 秒冷却</div>
+                    </div>
                   </div>
+                  <WinToggleSwitch
+                    checked={config.alertEnabled}
+                    onChange={(v) => updateConfig({ alertEnabled: v })}
+                  />
                 </div>
-                <WinToggleSwitch
-                  checked={config.alertEnabled}
-                  onChange={(v) => updateConfig({ alertEnabled: v })}
-                />
+
+                {config.alertEnabled && (
+                  <div className="settings-group-children">
+                    <div className="settings-sub-row">
+                      <div className="settings-card-left">
+                        <Gauge size={14} className="settings-icon" />
+                        <div className="settings-sub-label">CPU 阈值 (%)</div>
+                      </div>
+                      <NumberInput
+                        value={config.cpuAlertThreshold}
+                        min={50}
+                        max={100}
+                        onCommit={(v) =>
+                          updateConfig({ cpuAlertThreshold: v }, { debounceMs: 120 })
+                        }
+                      />
+                    </div>
+
+                    <div className="settings-sub-row">
+                      <div className="settings-card-left">
+                        <Gauge size={14} className="settings-icon" />
+                        <div className="settings-sub-label">内存阈值 (%)</div>
+                      </div>
+                      <NumberInput
+                        value={config.memAlertThreshold}
+                        min={50}
+                        max={100}
+                        onCommit={(v) =>
+                          updateConfig({ memAlertThreshold: v }, { debounceMs: 120 })
+                        }
+                      />
+                    </div>
+
+                    <div className="settings-sub-row">
+                      <div className="settings-card-left">
+                        <Gauge size={14} className="settings-icon" />
+                        <div className="settings-sub-label">温度阈值 (°C)</div>
+                      </div>
+                      <NumberInput
+                        value={config.tempAlertThreshold}
+                        min={50}
+                        max={110}
+                        onCommit={(v) =>
+                          updateConfig({ tempAlertThreshold: v }, { debounceMs: 120 })
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
-
-              {config.alertEnabled && (
-                <>
-                  <div className="settings-card">
-                    <div className="settings-card-left">
-                      <Gauge size={16} className="settings-icon" />
-                      <div className="settings-label">CPU 阈值 (%)</div>
-                    </div>
-                    <NumberInput
-                      value={config.cpuAlertThreshold}
-                      min={50}
-                      max={100}
-                      onCommit={(v) => updateConfig({ cpuAlertThreshold: v }, { debounceMs: 120 })}
-                    />
-                  </div>
-
-                  <div className="settings-card">
-                    <div className="settings-card-left">
-                      <Gauge size={16} className="settings-icon" />
-                      <div className="settings-label">内存阈值 (%)</div>
-                    </div>
-                    <NumberInput
-                      value={config.memAlertThreshold}
-                      min={50}
-                      max={100}
-                      onCommit={(v) => updateConfig({ memAlertThreshold: v }, { debounceMs: 120 })}
-                    />
-                  </div>
-
-                  <div className="settings-card">
-                    <div className="settings-card-left">
-                      <Gauge size={16} className="settings-icon" />
-                      <div className="settings-label">温度阈值 (°C)</div>
-                    </div>
-                    <NumberInput
-                      value={config.tempAlertThreshold}
-                      min={50}
-                      max={110}
-                      onCommit={(v) => updateConfig({ tempAlertThreshold: v }, { debounceMs: 120 })}
-                    />
-                  </div>
-                </>
-              )}
             </div>
           </>
         )}
@@ -1014,7 +1059,13 @@ function StandaloneSettings() {
   return <SettingsView session={session} />;
 }
 
-export function SettingsApp({ session }: { session?: MonitorSession }) {
-  if (session) return <SettingsView session={session} />;
+export function SettingsApp({
+  session,
+  onBack,
+}: {
+  session?: MonitorSession;
+  onBack?: () => void;
+}) {
+  if (session) return <SettingsView session={session} onBack={onBack} />;
   return <StandaloneSettings />;
 }

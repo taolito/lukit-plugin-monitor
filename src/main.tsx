@@ -10,6 +10,7 @@ import {
   ListTree,
   MemoryStick,
   RotateCcw,
+  Settings,
   ShieldCheck,
   Thermometer,
   Wifi,
@@ -34,10 +35,12 @@ function DashboardApp({
   session,
   activeTab,
   setActiveTab,
+  onOpenSettings,
 }: {
   session: MonitorSession;
   activeTab: TabId;
   setActiveTab: (tab: TabId) => void;
+  onOpenSettings: () => void;
 }) {
   const {
     sidecarAlive,
@@ -70,6 +73,7 @@ function DashboardApp({
 
     return () => {
       unsubInput();
+      lukit.input.setPlaceholder(null);
     };
   }, [setActiveTab]);
 
@@ -195,20 +199,31 @@ function DashboardApp({
           <span>历史流量</span>
         </button>
 
-        <div className="sidebar-footer">
-          <div className="sidecar-pill">
-            <span
-              className="dot-live"
-              style={{
-                background: sidecarAlive ? "var(--green)" : "var(--amber)",
-              }}
-            />
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {sidecarAlive ? "Rust 原生引擎运行中" : "正在连接引擎…"}
-            </span>
-          </div>
-          <div style={{ fontSize: "10.5px", color: "var(--text-tertiary)", padding: "0 4px" }}>
-            常驻 0 WebView · tiny-skia
+        <div className="sidebar-bottom">
+          <button
+            type="button"
+            className="nav-item"
+            onClick={onOpenSettings}
+          >
+            <Settings size={15} />
+            <span>偏好设置</span>
+          </button>
+
+          <div className="sidebar-footer">
+            <div className="sidecar-pill">
+              <span
+                className="dot-live"
+                style={{
+                  background: sidecarAlive ? "var(--green)" : "var(--amber)",
+                }}
+              />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {sidecarAlive ? "Rust 原生引擎运行中" : "正在连接引擎…"}
+              </span>
+            </div>
+            <div style={{ fontSize: "10.5px", color: "var(--text-tertiary)", padding: "0 4px" }}>
+              常驻 0 WebView · tiny-skia
+            </div>
           </div>
         </div>
       </aside>
@@ -737,12 +752,13 @@ function RootRouter() {
   }, []);
 
   return mode === "settings" ? (
-    <SettingsApp session={session} />
+    <SettingsApp session={session} onBack={() => setMode("dashboard")} />
   ) : (
     <DashboardApp
       session={session}
       activeTab={activeTab}
       setActiveTab={setActiveTab}
+      onOpenSettings={() => setMode("settings")}
     />
   );
 }
