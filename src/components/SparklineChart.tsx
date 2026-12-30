@@ -1,3 +1,5 @@
+import { memo, useMemo } from "react";
+
 interface SparklineProps {
   values: number[];
   secondaryValues?: number[];
@@ -7,7 +9,27 @@ interface SparklineProps {
   height?: number;
 }
 
-export function SparklineChart({
+function findMax(arr: number[]): number {
+  let max = 0;
+  for (let i = 0; i < arr.length; i++) {
+    if (arr[i] > max) max = arr[i];
+  }
+  return max;
+}
+
+function buildAreaAndLine(arr: number[], w: number, h: number, peak: number) {
+  if (arr.length < 2) return { line: "", area: "" };
+  const step = w / (arr.length - 1);
+  let line = "";
+  for (let i = 0; i < arr.length; i++) {
+    const x = (i * step).toFixed(2);
+    const y = (h - 4 - (Math.max(0, arr[i]) / peak) * (h - 10)).toFixed(2);
+    line += i === 0 ? `M${x},${y}` : ` L${x},${y}`;
+  }
+  return { line, area: `${line} L${w},${h} L0,${h} Z` };
+}
+
+export const SparklineChart = memo(function SparklineChart({
   values,
   secondaryValues,
   maxVal,
@@ -17,24 +39,17 @@ export function SparklineChart({
 }: SparklineProps) {
   const w = 320;
   const h = height;
-  const all = secondaryValues ? [...values, ...secondaryValues] : values;
-  const peak = Math.max(maxVal ?? 1, ...all, 1);
 
-  const buildPath = (arr: number[]) => {
-    if (arr.length < 2) return { line: "", area: "" };
-    const step = w / (arr.length - 1);
-    const pts = arr.map((v, i) => {
-      const x = +(i * step).toFixed(2);
-      const y = +(h - 4 - (Math.max(0, v) / peak) * (h - 10)).toFixed(2);
-      return [x, y] as const;
-    });
-    const line = pts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x},${y}`).join(" ");
-    const area = `${line} L${w},${h} L0,${h} Z`;
-    return { line, area };
-  };
-
-  const primary = buildPath(values);
-  const secondary = secondaryValues ? buildPath(secondaryValues) : null;
+  const { primary, secondary } = useMemo(() => {
+    const peak =
+      maxVal != null
+        ? Math.max(maxVal, 1)
+        : Math.max(1, findMax(values), secondaryValues ? findMax(secondaryValues) : 0);
+    return {
+      primary: buildAreaAndLine(values, w, h, peak),
+      secondary: secondaryValues ? buildAreaAndLine(secondaryValues, w, h, peak) : null,
+    };
+  }, [values, secondaryValues, maxVal, h]);
 
   return (
     <svg
@@ -58,4 +73,4 @@ export function SparklineChart({
       )}
     </svg>
   );
-}
+});

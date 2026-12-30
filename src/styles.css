@@ -780,7 +780,7 @@ body,
   gap: 6px;
 }
 
-.slot-editor-controls .fluent-select-wrap {
+.slot-editor-controls .fluent-select {
   flex: 1;
   min-width: 0;
 }

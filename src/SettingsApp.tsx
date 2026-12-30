@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   Gauge,
@@ -7,6 +7,7 @@ import {
   Lock,
   Monitor,
   MousePointerClick,
+  Pin,
   Power,
   RotateCcw,
   ShieldCheck,
@@ -27,19 +28,9 @@ import type {
   TaskbarLayout,
   TaskbarPosition,
 } from "./types";
-import { DEFAULT_CONFIG } from "./types";
 import { formatSpeed } from "./format";
-import {
-  createDemoSnapshot,
-  ensureMonitorSidecar,
-  fetchAutostartStatus,
-  fetchPrivilegeStatus,
-  isLukitRuntime,
-  loadInitialConfig,
-  lukit,
-  persistSyncedConfig,
-  sendSidecarCommand,
-} from "./sdk";
+import { createDemoSnapshot, isLukitRuntime, lukit } from "./sdk";
+import { useMonitorSession, type MonitorSession } from "./useMonitorSession";
 import { WinToggleSwitch } from "./components/WinToggleSwitch";
 import { FluentSelect } from "./components/FluentSelect";
 
@@ -57,9 +48,52 @@ const DISPLAY_METRIC_OPTIONS: { value: DisplayMetricKey; label: string; defaultP
 ];
 
 const SLOT_LABELS = ["左上", "左下", "右上", "右下"];
+const DEFAULT_SLOTS: DisplayMetricKey[] = ["net_up", "net_down", "cpu", "mem"];
+
+const METRIC_SELECT_OPTIONS = DISPLAY_METRIC_OPTIONS.map((o) => ({
+  value: o.value,
+  label: o.label,
+}));
+const FLOATING_LAYOUT_OPTIONS = [
+  { value: "compact", label: "紧凑 2×2" },
+  { value: "detailed", label: "详细 4 行" },
+  { value: "horizontal", label: "横向单行" },
+];
+const TASKBAR_LAYOUT_OPTIONS = [
+  { value: "standard", label: "双行标准" },
+  { value: "net_only", label: "仅网速" },
+  { value: "horizontal", label: "单行横向" },
+];
+const TASKBAR_POSITION_OPTIONS = [
+  { value: "left", label: "最左侧" },
+  { value: "right", label: "托盘左侧" },
+  { value: "custom", label: "自由拖拽" },
+];
+const TASKBAR_MONITOR_OPTIONS = [
+  { value: "primary", label: "主屏" },
+  { value: "secondary", label: "副屏" },
+];
+const TASKBAR_BG_MODE_OPTIONS = [
+  { value: "transparent", label: "透明" },
+  { value: "auto", label: "跟随主题" },
+  { value: "custom", label: "自定义" },
+];
+const REFRESH_INTERVAL_OPTIONS = [
+  { value: "500", label: "500 ms" },
+  { value: "1000", label: "1000 ms" },
+  { value: "2000", label: "2000 ms" },
+  { value: "5000", label: "5000 ms" },
+];
+const SPEED_UNIT_OPTIONS = [
+  { value: "bytes", label: "MB/s (字节)" },
+  { value: "bits", label: "Mb/s (比特)" },
+];
 
 function defaultPrefixFor(metric: DisplayMetricKey): string {
-  return DISPLAY_METRIC_OPTIONS.find((o) => o.value === metric)?.defaultPrefix ?? metric.toUpperCase();
+  return (
+    DISPLAY_METRIC_OPTIONS.find((o) => o.value === metric)?.defaultPrefix ??
+    metric.toUpperCase()
+  );
 }
 
 interface PreviewSlot {
@@ -103,7 +137,7 @@ function resolvePreviewSlot(
     case "disk_io":
       return {
         prefix: custom || "IO",
-        value: formatSpeed(snap.diskReadBps + snap.diskWriteBps, cfg.speedUnit),
+        value: formatSpeed(snap.diskReadBps + snap.diskWriteBps, "bytes"),
       };
     case "cpu_temp":
       return {
@@ -113,142 +147,86 @@ function resolvePreviewSlot(
   }
 }
 
-function parseInitialParams(): { section: SectionId; theme: "dark" | "light" } {
-  const params = new URLSearchParams(window.location.search);
-  const rawSec = params.get("section");
-  const section: SectionId =
-    rawSec === "sampling" || rawSec === "alerts" || rawSec === "system"
-      ? rawSec
-      : "overlay";
-  const rawTheme = params.get("theme");
-  const theme: "dark" | "light" = rawTheme === "light" ? "light" : "dark";
-  return { section, theme };
+function parseInitialSection(): SectionId {
+  const rawSec = new URLSearchParams(window.location.search).get("section");
+  return rawSec === "sampling" || rawSec === "alerts" || rawSec === "system"
+    ? rawSec
+    : "overlay";
 }
 
-export function SettingsApp() {
-  const initial = useMemo(() => parseInitialParams(), []);
-  const [section, setSection] = useState<SectionId>(initial.section);
-  const [theme, setTheme] = useState<"dark" | "light">(initial.theme);
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [config, setConfig] = useState<MonitorConfig>(DEFAULT_CONFIG);
-  const configRef = useRef<MonitorConfig>(DEFAULT_CONFIG);
-  useEffect(() => {
-    configRef.current = config;
-  }, [config]);
-  const [privilege, setPrivilege] = useState<PrivilegeStatus>({
-    elevated: false,
-    platform: "windows",
-    canReadHardwareSensors: false,
-  });
-  const [autostart, setAutostart] = useState<AutostartStatus>({
-    declared: true,
-    allowed: true,
-    enabled: true,
-    mode: "sidecar",
-    pageId: null,
-    delayMs: 1500,
-  });
-  const [savedNotice, setSavedNotice] = useState(false);
-  const [interfaces, setInterfaces] = useState<string[]>([]);
-  const [activeInterface, setActiveInterface] = useState<string>("auto");
-  const [snapshot, setSnapshot] = useState<MetricsSnapshot>(() => createDemoSnapshot());
+/** 支持删空重填的受控数字输入框，仅在合法或失焦时提交 clamp 后的数值 */
+function NumberInput({
+  value,
+  min,
+  max,
+  step = 1,
+  onCommit,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  onCommit: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  const focusedRef = useRef(false);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-  }, [theme]);
-
-  useEffect(() => {
-    let disposed = false;
-
-    const init = async () => {
-      const [cfg, priv, auto] = await Promise.all([
-        loadInitialConfig(),
-        fetchPrivilegeStatus(),
-        fetchAutostartStatus(),
-      ]);
-      if (disposed) return;
-      setConfig(cfg);
-      setPrivilege(priv);
-      setAutostart(auto);
-
-      const sid = await ensureMonitorSidecar();
-      if (disposed) return;
-      setSessionId(sid);
-      if (sid) {
-        await sendSidecarCommand(sid, { cmd: "get_state" });
-      }
-    };
-    void init();
-
-    if (!isLukitRuntime()) {
-      return () => {
-        disposed = true;
-      };
+    if (!focusedRef.current) {
+      setDraft(String(value));
     }
+  }, [value]);
 
-    const unsubTheme = lukit.onThemeChange((info) => {
-      const nextMode = info?.resolvedTheme ?? info?.theme;
-      if (nextMode === "light" || nextMode === "dark") {
-        setTheme(nextMode);
-      }
-    });
+  const commit = (raw: string) => {
+    const parsed = Number(raw);
+    if (!raw.trim() || !Number.isFinite(parsed)) {
+      setDraft(String(value));
+      return;
+    }
+    const clamped = Math.min(max, Math.max(min, Math.round(parsed)));
+    setDraft(String(clamped));
+    if (clamped !== value) onCommit(clamped);
+  };
 
-    const unsubSidecar = lukit.onSidecarEvent((ev) => {
-      if (ev.event !== "stdout") return;
-      try {
-        const parsed =
-          ev.json && typeof ev.json === "object"
-            ? ev.json
-            : ev.data
-            ? JSON.parse(ev.data)
-            : null;
-        if (!parsed || typeof parsed !== "object") return;
-        const msg = parsed as Record<string, unknown>;
-        if (msg.type === "monitor:snapshot") {
-          if (msg.config) {
-            const liveCfg = { ...DEFAULT_CONFIG, ...(msg.config as Partial<MonitorConfig>) };
-            configRef.current = liveCfg;
-            setConfig(liveCfg);
-          }
-          if (msg.snapshot) {
-            const snap = msg.snapshot as MetricsSnapshot;
-            setSnapshot(snap);
-            if (Array.isArray(snap.interfaces)) {
-              setInterfaces(snap.interfaces.map((i) => i.name));
-            }
-            if (snap.activeInterface) {
-              setActiveInterface(snap.activeInterface);
-            }
-          }
-        } else if (msg.type === "monitor:config" && msg.config) {
-          const liveCfg = { ...DEFAULT_CONFIG, ...(msg.config as Partial<MonitorConfig>) };
-          configRef.current = liveCfg;
-          setConfig(liveCfg);
+  return (
+    <input
+      type="number"
+      className="num-input"
+      min={min}
+      max={max}
+      step={step}
+      value={draft}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const nextRaw = e.target.value;
+        setDraft(nextRaw);
+        const parsed = Number(nextRaw);
+        if (nextRaw.trim() !== "" && Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+          onCommit(Math.round(parsed));
         }
-      } catch {
-        // ignore
-      }
-    });
-
-    return () => {
-      disposed = true;
-      unsubTheme();
-      unsubSidecar();
-    };
-  }, []);
-
-  const updateConfig = useCallback(
-    (patch: Partial<MonitorConfig>) => {
-      const next = { ...configRef.current, ...patch };
-      configRef.current = next;
-      setConfig(next);
-      void sendSidecarCommand(sessionId, { cmd: "set_config", config: next });
-      void persistSyncedConfig(next);
-      setSavedNotice(true);
-      window.setTimeout(() => setSavedNotice(false), 1400);
-    },
-    [sessionId]
+      }}
+      onBlur={(e) => {
+        focusedRef.current = false;
+        commit(e.target.value);
+      }}
+    />
   );
+}
+
+function SettingsView({ session }: { session: MonitorSession }) {
+  const { config, snapshot, privilege, autostart, savedNotice, updateConfig } = session;
+  const [section, setSection] = useState<SectionId>(parseInitialSection);
+  const runtime = isLukitRuntime();
+  const demoSnapRef = useRef<MetricsSnapshot | null>(null);
+  const previewSnap = useMemo(() => {
+    if (section !== "overlay") return null;
+    if (snapshot) return snapshot;
+    if (runtime) return null;
+    if (!demoSnapRef.current) demoSnapRef.current = createDemoSnapshot();
+    return demoSnapRef.current;
+  }, [section, snapshot, runtime]);
 
   const handleOpenAutostartSettings = useCallback(async () => {
     if (!isLukitRuntime()) return;
@@ -265,9 +243,12 @@ export function SettingsApp() {
     }
     if (config.taskbarBgMode === "custom") {
       const hex = config.taskbarBgColor.replace("#", "");
-      const r = parseInt(hex.slice(0, 2), 16) || 20;
-      const g = parseInt(hex.slice(2, 4), 16) || 22;
-      const b = parseInt(hex.slice(4, 6), 16) || 26;
+      const pr = parseInt(hex.slice(0, 2), 16);
+      const pg = parseInt(hex.slice(2, 4), 16);
+      const pb = parseInt(hex.slice(4, 6), 16);
+      const r = Number.isNaN(pr) ? 20 : pr;
+      const g = Number.isNaN(pg) ? 22 : pg;
+      const b = Number.isNaN(pb) ? 26 : pb;
       const a = Math.max(0, Math.min(1, config.taskbarBgOpacity));
       return {
         background: `rgba(${r}, ${g}, ${b}, ${a})`,
@@ -280,8 +261,16 @@ export function SettingsApp() {
   const activeSlots: DisplayMetricKey[] =
     Array.isArray(config.displaySlots) && config.displaySlots.length === 4
       ? config.displaySlots
-      : ["net_up", "net_down", "cpu", "mem"];
-  const previewSlots = activeSlots.map((m) => resolvePreviewSlot(m, snapshot, config));
+      : DEFAULT_SLOTS;
+
+  const previewSlots = useMemo(() => {
+    if (section !== "overlay" || !previewSnap) return [];
+    return activeSlots.map((m) => resolvePreviewSlot(m, previewSnap, config));
+  }, [section, activeSlots, previewSnap, config]);
+
+  // 稳定化网卡列表引用，仅在网卡名称列表变化时更新
+  const interfaceKey = snapshot ? snapshot.interfaces.map((i) => i.name).join("\0") : "";
+  const activeInterface = snapshot?.activeInterface ?? "auto";
 
   return (
     <div className="app-shell">
@@ -336,7 +325,16 @@ export function SettingsApp() {
             </div>
 
             <div className="preview-stage">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+              {previewSlots.length === 4 ? (
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 16,
+                  flexWrap: "wrap",
+                }}
+              >
                 <div>
                   <div style={{ fontSize: 11, color: "var(--text-tertiary)", marginBottom: 6 }}>
                     悬浮窗 · {Math.round(config.opacity * 100)}%
@@ -351,7 +349,15 @@ export function SettingsApp() {
                         ))}
                       </div>
                     ) : config.floatingLayout === "detailed" ? (
-                      <div style={{ display: "grid", gridTemplateColumns: "auto 104px", columnGap: 12, rowGap: 4, fontSize: 12 }}>
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "auto 104px",
+                          columnGap: 12,
+                          rowGap: 4,
+                          fontSize: 12,
+                        }}
+                      >
                         {previewSlots.map((slot, i) => (
                           <React.Fragment key={i}>
                             <span style={{ color: slot.color || "var(--text-secondary)" }}>
@@ -364,7 +370,15 @@ export function SettingsApp() {
                         ))}
                       </div>
                     ) : (
-                      <div style={{ display: "grid", gridTemplateColumns: "auto auto", columnGap: 16, rowGap: 4, fontSize: 12 }}>
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "auto auto",
+                          columnGap: 16,
+                          rowGap: 4,
+                          fontSize: 12,
+                        }}
+                      >
                         <span style={{ color: previewSlots[0].color }}>
                           {previewSlots[0].prefix} {previewSlots[0].value}
                         </span>
@@ -443,7 +457,86 @@ export function SettingsApp() {
                   </div>
                 </div>
               </div>
+              ) : (
+                <div
+                  style={{
+                    minHeight: 54,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontSize: 12,
+                    color: "var(--text-tertiary)",
+                  }}
+                >
+                  等待实时采样数据…
+                </div>
+              )}
             </div>
+          </>
+        )}
+
+        <SettingsFormPane
+          section={section}
+          config={config}
+          interfaceKey={interfaceKey}
+          activeInterface={activeInterface}
+          privilege={privilege}
+          autostart={autostart}
+          updateConfig={updateConfig}
+          onOpenAutostartSettings={handleOpenAutostartSettings}
+        />
+      </main>
+    </div>
+  );
+}
+
+interface SettingsFormPaneProps {
+  section: SectionId;
+  config: MonitorConfig;
+  interfaceKey: string;
+  activeInterface: string;
+  privilege: PrivilegeStatus;
+  autostart: AutostartStatus;
+  updateConfig: MonitorSession["updateConfig"];
+  onOpenAutostartSettings: () => void;
+}
+
+const SettingsFormPane = memo(function SettingsFormPane({
+  section,
+  config,
+  interfaceKey,
+  activeInterface,
+  privilege,
+  autostart,
+  updateConfig,
+  onOpenAutostartSettings: handleOpenAutostartSettings,
+}: SettingsFormPaneProps) {
+  const activeSlots: DisplayMetricKey[] =
+    Array.isArray(config.displaySlots) && config.displaySlots.length === 4
+      ? config.displaySlots
+      : DEFAULT_SLOTS;
+  const interfaceNames = useMemo(
+    () => (interfaceKey ? interfaceKey.split("\0") : []),
+    [interfaceKey]
+  );
+  const netInterfaceOptions = useMemo(
+    () => [
+      {
+        value: "auto",
+        label:
+          config.netInterface === "auto" && activeInterface && activeInterface !== "all"
+            ? `自动 (${activeInterface})`
+            : "自动",
+      },
+      { value: "all", label: "全部汇总" },
+      ...interfaceNames.map((name) => ({ value: name, label: name })),
+    ],
+    [config.netInterface, activeInterface, interfaceNames]
+  );
+
+  return (
+    <>
+      {section === "overlay" && (
 
             <div className="settings-stack">
               <div className="settings-card">
@@ -459,6 +552,17 @@ export function SettingsApp() {
 
               {config.showFloating && (
                 <>
+                  <div className="settings-card">
+                    <div className="settings-card-left">
+                      <Pin size={16} className="settings-icon" />
+                      <div className="settings-label">悬浮窗置顶</div>
+                    </div>
+                    <WinToggleSwitch
+                      checked={config.alwaysOnTop}
+                      onChange={(v) => updateConfig({ alwaysOnTop: v })}
+                    />
+                  </div>
+
                   <div className="settings-card">
                     <div className="settings-card-left">
                       <Monitor size={16} className="settings-icon" />
@@ -480,11 +584,7 @@ export function SettingsApp() {
                     </div>
                     <FluentSelect
                       value={config.floatingLayout}
-                      options={[
-                        { value: "compact", label: "紧凑 2×2" },
-                        { value: "detailed", label: "详细 4 行" },
-                        { value: "horizontal", label: "横向单行" },
-                      ]}
+                      options={FLOATING_LAYOUT_OPTIONS}
                       onChange={(v) => updateConfig({ floatingLayout: v as FloatingLayout })}
                     />
                   </div>
@@ -500,11 +600,14 @@ export function SettingsApp() {
                     <input
                       type="range"
                       className="range-input"
-                      min={40}
+                      min={35}
                       max={100}
                       value={Math.round(config.opacity * 100)}
                       onChange={(e) =>
-                        updateConfig({ opacity: Number(e.target.value) / 100 })
+                        updateConfig(
+                          { opacity: Number(e.target.value) / 100 },
+                          { debounceMs: 120 }
+                        )
                       }
                     />
                   </div>
@@ -556,11 +659,7 @@ export function SettingsApp() {
                     </div>
                     <FluentSelect
                       value={config.taskbarLayout}
-                      options={[
-                        { value: "standard", label: "双行标准" },
-                        { value: "net_only", label: "仅网速" },
-                        { value: "horizontal", label: "单行横向" },
-                      ]}
+                      options={TASKBAR_LAYOUT_OPTIONS}
                       onChange={(v) => updateConfig({ taskbarLayout: v as TaskbarLayout })}
                     />
                   </div>
@@ -573,24 +672,16 @@ export function SettingsApp() {
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <FluentSelect
                         value={config.taskbarPosition}
-                        options={[
-                          { value: "left", label: "最左侧" },
-                          { value: "right", label: "托盘左侧" },
-                          { value: "custom", label: "自由拖拽" },
-                        ]}
+                        options={TASKBAR_POSITION_OPTIONS}
                         onChange={(v) => updateConfig({ taskbarPosition: v as TaskbarPosition })}
                       />
                       {config.taskbarPosition !== "custom" && (
-                        <input
-                          type="number"
-                          className="num-input"
+                        <NumberInput
+                          value={config.taskbarOffsetX}
                           min={-400}
                           max={1200}
                           step={4}
-                          value={config.taskbarOffsetX}
-                          onChange={(e) =>
-                            updateConfig({ taskbarOffsetX: Number(e.target.value) || 0 })
-                          }
+                          onCommit={(v) => updateConfig({ taskbarOffsetX: v }, { debounceMs: 120 })}
                         />
                       )}
                     </div>
@@ -603,10 +694,7 @@ export function SettingsApp() {
                     </div>
                     <FluentSelect
                       value={config.taskbarMonitor}
-                      options={[
-                        { value: "primary", label: "主屏" },
-                        { value: "secondary", label: "副屏" },
-                      ]}
+                      options={TASKBAR_MONITOR_OPTIONS}
                       onChange={(v) =>
                         updateConfig({
                           taskbarMonitor: v === "secondary" ? "secondary" : "primary",
@@ -623,11 +711,7 @@ export function SettingsApp() {
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <FluentSelect
                         value={config.taskbarBgMode}
-                        options={[
-                          { value: "transparent", label: "透明" },
-                          { value: "auto", label: "跟随主题" },
-                          { value: "custom", label: "自定义" },
-                        ]}
+                        options={TASKBAR_BG_MODE_OPTIONS}
                         onChange={(v) =>
                           updateConfig({
                             taskbarBgMode: v as TaskbarBgMode,
@@ -646,7 +730,12 @@ export function SettingsApp() {
                             type="color"
                             className="color-input"
                             value={config.taskbarBgColor}
-                            onChange={(e) => updateConfig({ taskbarBgColor: e.target.value })}
+                            onChange={(e) =>
+                              updateConfig(
+                                { taskbarBgColor: e.target.value },
+                                { debounceMs: 120 }
+                              )
+                            }
                           />
                           <input
                             type="range"
@@ -655,7 +744,10 @@ export function SettingsApp() {
                             max={100}
                             value={Math.round(config.taskbarBgOpacity * 100)}
                             onChange={(e) =>
-                              updateConfig({ taskbarBgOpacity: Number(e.target.value) / 100 })
+                              updateConfig(
+                                { taskbarBgOpacity: Number(e.target.value) / 100 },
+                                { debounceMs: 120 }
+                              )
                             }
                           />
                         </>
@@ -664,6 +756,20 @@ export function SettingsApp() {
                   </div>
                 </>
               )}
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <Monitor size={16} className="settings-icon" />
+                  <div>
+                    <div className="settings-label">独立托盘图标</div>
+                    <div className="settings-desc">悬停显示实时网速与负载摘要</div>
+                  </div>
+                </div>
+                <WinToggleSwitch
+                  checked={config.showTrayIcon}
+                  onChange={(v) => updateConfig({ showTrayIcon: v })}
+                />
+              </div>
 
               <div className="settings-card-col">
                 <div className="card-row-between">
@@ -679,7 +785,7 @@ export function SettingsApp() {
                     className="btn"
                     onClick={() =>
                       updateConfig({
-                        displaySlots: ["net_up", "net_down", "cpu", "mem"],
+                        displaySlots: [...DEFAULT_SLOTS],
                         metricLabels: {},
                       })
                     }
@@ -691,11 +797,7 @@ export function SettingsApp() {
 
                 <div className="slot-editor-grid">
                   {[0, 1, 2, 3].map((idx) => {
-                    const currentSlots: DisplayMetricKey[] =
-                      Array.isArray(config.displaySlots) && config.displaySlots.length === 4
-                        ? config.displaySlots
-                        : ["net_up", "net_down", "cpu", "mem"];
-                    const metric = currentSlots[idx];
+                    const metric = activeSlots[idx];
                     const customLabel = (config.metricLabels ?? {})[metric] ?? "";
                     return (
                       <div key={idx} className="slot-editor-item">
@@ -703,12 +805,9 @@ export function SettingsApp() {
                         <div className="slot-editor-controls">
                           <FluentSelect
                             value={metric}
-                            options={DISPLAY_METRIC_OPTIONS.map((o) => ({
-                              value: o.value,
-                              label: o.label,
-                            }))}
+                            options={METRIC_SELECT_OPTIONS}
                             onChange={(nextMetric) => {
-                              const updated = [...currentSlots] as DisplayMetricKey[];
+                              const updated = [...activeSlots] as DisplayMetricKey[];
                               updated[idx] = nextMetric as DisplayMetricKey;
                               updateConfig({ displaySlots: updated });
                             }}
@@ -727,7 +826,7 @@ export function SettingsApp() {
                               } else {
                                 nextLabels[metric] = val;
                               }
-                              updateConfig({ metricLabels: nextLabels });
+                              updateConfig({ metricLabels: nextLabels }, { debounceMs: 180 });
                             }}
                           />
                         </div>
@@ -737,7 +836,6 @@ export function SettingsApp() {
                 </div>
               </div>
             </div>
-          </>
         )}
 
         {section === "sampling" && (
@@ -754,11 +852,7 @@ export function SettingsApp() {
                 </div>
                 <FluentSelect
                   value={String(config.refreshMs)}
-                  options={[
-                    { value: "500", label: "500 ms" },
-                    { value: "1000", label: "1000 ms" },
-                    { value: "2000", label: "2000 ms" },
-                  ]}
+                  options={REFRESH_INTERVAL_OPTIONS}
                   onChange={(v) => updateConfig({ refreshMs: Number(v) })}
                 />
               </div>
@@ -770,10 +864,7 @@ export function SettingsApp() {
                 </div>
                 <FluentSelect
                   value={config.speedUnit}
-                  options={[
-                    { value: "bytes", label: "MB/s (字节)" },
-                    { value: "bits", label: "Mb/s (比特)" },
-                  ]}
+                  options={SPEED_UNIT_OPTIONS}
                   onChange={(v) => updateConfig({ speedUnit: v as SpeedUnit })}
                 />
               </div>
@@ -785,19 +876,7 @@ export function SettingsApp() {
                 </div>
                 <FluentSelect
                   value={config.netInterface}
-                  options={[
-                    {
-                      value: "auto",
-                      label:
-                        config.netInterface === "auto" &&
-                        activeInterface &&
-                        activeInterface !== "all"
-                          ? `自动 (${activeInterface})`
-                          : "自动",
-                    },
-                    { value: "all", label: "全部汇总" },
-                    ...interfaces.map((name) => ({ value: name, label: name })),
-                  ]}
+                  options={netInterfaceOptions}
                   onChange={(v) => updateConfig({ netInterface: v })}
                 />
               </div>
@@ -844,15 +923,11 @@ export function SettingsApp() {
                       <Gauge size={16} className="settings-icon" />
                       <div className="settings-label">CPU 阈值 (%)</div>
                     </div>
-                    <input
-                      type="number"
-                      className="num-input"
+                    <NumberInput
+                      value={config.cpuAlertThreshold}
                       min={50}
                       max={100}
-                      value={config.cpuAlertThreshold}
-                      onChange={(e) =>
-                        updateConfig({ cpuAlertThreshold: Number(e.target.value) || 90 })
-                      }
+                      onCommit={(v) => updateConfig({ cpuAlertThreshold: v }, { debounceMs: 120 })}
                     />
                   </div>
 
@@ -861,15 +936,11 @@ export function SettingsApp() {
                       <Gauge size={16} className="settings-icon" />
                       <div className="settings-label">内存阈值 (%)</div>
                     </div>
-                    <input
-                      type="number"
-                      className="num-input"
+                    <NumberInput
+                      value={config.memAlertThreshold}
                       min={50}
                       max={100}
-                      value={config.memAlertThreshold}
-                      onChange={(e) =>
-                        updateConfig({ memAlertThreshold: Number(e.target.value) || 90 })
-                      }
+                      onCommit={(v) => updateConfig({ memAlertThreshold: v }, { debounceMs: 120 })}
                     />
                   </div>
 
@@ -878,15 +949,11 @@ export function SettingsApp() {
                       <Gauge size={16} className="settings-icon" />
                       <div className="settings-label">温度阈值 (°C)</div>
                     </div>
-                    <input
-                      type="number"
-                      className="num-input"
-                      min={55}
-                      max={105}
+                    <NumberInput
                       value={config.tempAlertThreshold}
-                      onChange={(e) =>
-                        updateConfig({ tempAlertThreshold: Number(e.target.value) || 85 })
-                      }
+                      min={50}
+                      max={110}
+                      onCommit={(v) => updateConfig({ tempAlertThreshold: v }, { debounceMs: 120 })}
                     />
                   </div>
                 </>
@@ -938,7 +1005,16 @@ export function SettingsApp() {
             </div>
           </>
         )}
-      </main>
-    </div>
+    </>
   );
+});
+
+function StandaloneSettings() {
+  const session = useMonitorSession("lite");
+  return <SettingsView session={session} />;
+}
+
+export function SettingsApp({ session }: { session?: MonitorSession }) {
+  if (session) return <SettingsView session={session} />;
+  return <StandaloneSettings />;
 }

@@ -1,20 +1,24 @@
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use tiny_skia::Pixmap;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
     MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_CONTROL};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, TrackMouseEvent, TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_CONTROL,
+};
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW,
@@ -22,27 +26,30 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, FindWindowExW, FindWindowW, GetCursorPos, GetSystemMetrics, GetWindowRect,
-    KillTimer, LoadCursorW, LoadIconW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
-    GWLP_HWNDPARENT, HTCAPTION, HTCLIENT, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
-    IDI_APPLICATION, MA_NOACTIVATE, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
-    MSG,
-    PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    LoadCursorW, LoadIconW, MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SendMessageW, SetCursor, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage,
+    UpdateLayeredWindow, CS_DBLCLKS, GWLP_HWNDPARENT, HCURSOR, HICON, HTCAPTION, HTCLIENT,
+    HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDI_APPLICATION, MA_NOACTIVATE,
+    MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PM_REMOVE, QS_ALLINPUT,
+    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
     ULW_ALPHA, WINDOWPOS, WM_APP, WM_DESTROY, WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NULL, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NULL, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::config::MonitorConfig;
 use crate::platform::{ActionCallback, SharedRenderState, ShellAction};
 use crate::renderer::{FluentRenderer, FLOATING_BALL_LOGICAL_SIZE};
 
-const TIMER_RENDER: usize = 1;
 const WM_TRAY_CALLBACK: u32 = WM_APP + 21;
+const WM_APP_WAKE: u32 = WM_APP + 22;
+const WM_MOUSEHOVER: u32 = 0x02A1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 const TRAY_UID: u32 = 0x4C4B_4D4E;
+const HOVER_DWELL_MS: u32 = 360;
 
 const CMD_OPEN_MAIN: u32 = 1001;
 const CMD_OPEN_SETTINGS: u32 = 1002;
@@ -60,21 +67,28 @@ const CMD_NET_AUTO: u32 = 1100;
 const CMD_NET_ALL: u32 = 1101;
 const CMD_NET_BASE: u32 = 1110;
 
-
 struct WinContext {
     shared: Arc<Mutex<SharedRenderState>>,
-    #[allow(dead_code)]
-    shutdown: Arc<AtomicBool>,
     on_action: ActionCallback,
-    floating_hwnd: Mutex<isize>,
-    taskbar_hwnd: Mutex<isize>,
-    hover_hwnd: Mutex<isize>,
+    floating_hwnd: AtomicIsize,
+    taskbar_hwnd: AtomicIsize,
+    hover_hwnd: AtomicIsize,
     hover_anchor_hwnd: AtomicIsize,
     hover_dirty: AtomicBool,
+    hover_tracking: AtomicBool,
+    taskbar_created_msg: AtomicU32,
+    taskbar_created_dirty: AtomicBool,
     menu_open: AtomicBool,
     tray_added: AtomicBool,
+    /// 无锁缓存热路径配置，避免 WM_NCHITTEST / WM_LBUTTONDOWN 每次加 Mutex 锁
+    click_through: AtomicBool,
+    lock_position: AtomicBool,
+    edge_dock_ball: AtomicBool,
+    taskbar_custom: AtomicBool,
+    cached_cursor: AtomicIsize,
     /// 0 = 正常悬浮窗，1 = 靠左边缘悬浮球，2 = 靠右边缘悬浮球
     dock_side: AtomicU8,
+    floating_docked_flag: Arc<AtomicBool>,
     dock_dirty: AtomicBool,
     pending_float_pos: Mutex<Option<(i32, i32)>>,
     normal_float_w: AtomicI32,
@@ -82,56 +96,206 @@ struct WinContext {
 }
 
 static WIN_CTX: OnceLock<Arc<WinContext>> = OnceLock::new();
+static WAKE_HWND: AtomicIsize = AtomicIsize::new(0);
+
+pub fn wake() {
+    let hwnd = WAKE_HWND.load(Ordering::Acquire);
+    if hwnd != 0 {
+        unsafe {
+            let _ = PostMessageW(hwnd as HWND, WM_APP_WAKE, 0, 0);
+        }
+    }
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// 获取指定窗口当前所在显示器的完整区域 (rcMonitor) 与工作区 (rcWork)，支持多屏及负坐标副屏
+fn shell_tray_class() -> &'static [u16] {
+    static W: OnceLock<Vec<u16>> = OnceLock::new();
+    W.get_or_init(|| wide("Shell_TrayWnd"))
+}
+
+fn shell_sec_tray_class() -> &'static [u16] {
+    static W: OnceLock<Vec<u16>> = OnceLock::new();
+    W.get_or_init(|| wide("Shell_SecondaryTrayWnd"))
+}
+
+fn tray_notify_class() -> &'static [u16] {
+    static W: OnceLock<Vec<u16>> = OnceLock::new();
+    W.get_or_init(|| wide("TrayNotifyWnd"))
+}
+
+/// 复用每个分层窗口的离屏 GDI DC + DIBSection，尺寸不变时避免每帧内核分配与销毁
+struct LayeredSurface {
+    screen_dc: HDC,
+    mem_dc: HDC,
+    hbitmap: HBITMAP,
+    old_obj: HGDIOBJ,
+    bits_ptr: *mut u8,
+    w: i32,
+    h: i32,
+}
+
+impl LayeredSurface {
+    fn new() -> Self {
+        Self {
+            screen_dc: null_mut(),
+            mem_dc: null_mut(),
+            hbitmap: null_mut(),
+            old_obj: null_mut(),
+            bits_ptr: null_mut(),
+            w: 0,
+            h: 0,
+        }
+    }
+
+    unsafe fn ensure(&mut self, w: i32, h: i32) -> bool {
+        if self.w == w && self.h == h && !self.hbitmap.is_null() && !self.bits_ptr.is_null() {
+            return true;
+        }
+        self.release_bitmap();
+        if self.screen_dc.is_null() {
+            self.screen_dc = GetDC(null_mut());
+            if self.screen_dc.is_null() {
+                return false;
+            }
+        }
+        if self.mem_dc.is_null() {
+            self.mem_dc = CreateCompatibleDC(self.screen_dc);
+            if self.mem_dc.is_null() {
+                return false;
+            }
+        }
+
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h; // top-down DIB
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        let mut bits_raw: *mut std::ffi::c_void = null_mut();
+        let hbitmap = CreateDIBSection(self.mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_raw, null_mut(), 0);
+        if hbitmap.is_null() || bits_raw.is_null() {
+            if !hbitmap.is_null() {
+                DeleteObject(hbitmap as _);
+            }
+            return false;
+        }
+        self.old_obj = SelectObject(self.mem_dc, hbitmap as _);
+        self.hbitmap = hbitmap;
+        self.bits_ptr = bits_raw as *mut u8;
+        self.w = w;
+        self.h = h;
+        true
+    }
+
+    unsafe fn present(&mut self, hwnd: HWND, pixmap: &Pixmap, pos_opt: Option<(i32, i32)>) {
+        let w = pixmap.width() as i32;
+        let h = pixmap.height() as i32;
+        if w <= 0 || h <= 0 || !self.ensure(w, h) {
+            return;
+        }
+        let src = pixmap.data();
+        let dst = std::slice::from_raw_parts_mut(self.bits_ptr, (w * h * 4) as usize);
+        // 安全逐像素 RGBA -> BGRA 拷贝（避免 &[u8] 强转 *const u32 的对齐 UB）
+        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            d[0] = s[2];
+            d[1] = s[1];
+            d[2] = s[0];
+            d[3] = s[3];
+        }
+
+        let size = SIZE { cx: w, cy: h };
+        let pt_src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let mut pt_dst_val = POINT { x: 0, y: 0 };
+        let pt_dst_ptr = if let Some((px, py)) = pos_opt {
+            pt_dst_val.x = px;
+            pt_dst_val.y = py;
+            &pt_dst_val as *const POINT
+        } else {
+            null()
+        };
+
+        UpdateLayeredWindow(
+            hwnd,
+            self.screen_dc,
+            pt_dst_ptr,
+            &size,
+            self.mem_dc,
+            &pt_src,
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
+    }
+
+    unsafe fn release_bitmap(&mut self) {
+        if !self.mem_dc.is_null() && !self.old_obj.is_null() {
+            SelectObject(self.mem_dc, self.old_obj);
+            self.old_obj = null_mut();
+        }
+        if !self.hbitmap.is_null() {
+            DeleteObject(self.hbitmap as _);
+            self.hbitmap = null_mut();
+        }
+        self.bits_ptr = null_mut();
+        self.w = 0;
+        self.h = 0;
+    }
+}
+
+impl Drop for LayeredSurface {
+    fn drop(&mut self) {
+        unsafe {
+            self.release_bitmap();
+            if !self.mem_dc.is_null() {
+                DeleteDC(self.mem_dc);
+                self.mem_dc = null_mut();
+            }
+            if !self.screen_dc.is_null() {
+                ReleaseDC(null_mut(), self.screen_dc);
+                self.screen_dc = null_mut();
+            }
+        }
+    }
+}
+
+unsafe fn monitor_rects_from_hmonitor(hmon: HMONITOR) -> (RECT, RECT) {
+    if !hmon.is_null() {
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmon, &mut mi) != 0 {
+            return (mi.rcMonitor, mi.rcWork);
+        }
+    }
+    let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+    let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
+    let r = RECT {
+        left: 0,
+        top: 0,
+        right: sw,
+        bottom: sh,
+    };
+    (r, r)
+}
+
 unsafe fn get_monitor_rects(hwnd: HWND) -> (RECT, RECT) {
-    let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    if !hmon.is_null() {
-        let mut mi: MONITORINFO = std::mem::zeroed();
-        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(hmon, &mut mi) != 0 {
-            return (mi.rcMonitor, mi.rcWork);
-        }
-    }
-    let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
-    let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
-    let r = RECT {
-        left: 0,
-        top: 0,
-        right: sw,
-        bottom: sh,
-    };
-    (r, r)
+    monitor_rects_from_hmonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST))
 }
 
-/// 根据屏幕坐标获取最近显示器的完整区域与工作区（用于首次显示或跨屏恢复防越界）
 unsafe fn get_monitor_rects_for_point(x: i32, y: i32) -> (RECT, RECT) {
-    let hmon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
-    if !hmon.is_null() {
-        let mut mi: MONITORINFO = std::mem::zeroed();
-        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(hmon, &mut mi) != 0 {
-            return (mi.rcMonitor, mi.rcWork);
-        }
-    }
-    let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
-    let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
-    let r = RECT {
-        left: 0,
-        top: 0,
-        right: sw,
-        bottom: sh,
-    };
-    (r, r)
+    monitor_rects_from_hmonitor(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST))
 }
 
-/// 统一计算桌面悬浮窗的贴边缩球与四边防越界对齐策略：
-/// - 开启靠边缩球且贴近/超出左右边缘 -> 缩为圆形悬浮球并贴合左右边缘，上下不超出工作区
-/// - 其余情况 -> 正常悬浮窗尺寸，严格对齐工作区四边，绝不超出屏幕
 fn compute_floating_placement(
     x: i32,
     y: i32,
@@ -165,20 +329,26 @@ fn compute_floating_placement(
     let max_x = (work_r.right - normal_w).max(min_x);
     let min_y = work_r.top;
     let max_y = (work_r.bottom - normal_h).max(min_y);
-    let nx = x.clamp(min_x, max_x);
-    let ny = y.clamp(min_y, max_y);
-    (0, nx, ny)
+    (0, x.clamp(min_x, max_x), y.clamp(min_y, max_y))
 }
 
-/// 将靠边停靠的圆形悬浮球恢复为正常悬浮窗尺寸，并确保完整落在当前显示器工作区内
-unsafe fn expand_from_dock(hwnd: HWND, ctx: &WinContext) {
+fn set_dock_side(ctx: &WinContext, side: u8) {
+    ctx.dock_side.store(side, Ordering::Release);
+    ctx.floating_docked_flag
+        .store(side != 0, Ordering::Release);
+}
+
+unsafe fn expand_from_dock(hwnd: HWND, ctx: &WinContext, request_redraw: bool) {
     let prev_dock = ctx.dock_side.swap(0, Ordering::AcqRel);
     if prev_dock == 0 {
         return;
     }
+    ctx.floating_docked_flag.store(false, Ordering::Release);
     let mut r: RECT = std::mem::zeroed();
     if GetWindowRect(hwnd, &mut r) == 0 {
-        ctx.dock_dirty.store(true, Ordering::Release);
+        if request_redraw {
+            ctx.dock_dirty.store(true, Ordering::Release);
+        }
         return;
     }
     let (_, work_r) = get_monitor_rects(hwnd);
@@ -208,103 +378,76 @@ unsafe fn expand_from_dock(hwnd: HWND, ctx: &WinContext) {
     if let Ok(mut pending) = ctx.pending_float_pos.lock() {
         *pending = Some((ex, ey));
     }
-    ctx.dock_dirty.store(true, Ordering::Release);
+    if request_redraw {
+        ctx.dock_dirty.store(true, Ordering::Release);
+    }
     (ctx.on_action)(ShellAction::SaveFloatingPosition(ex, ey));
 }
 
-/// 将 tiny-skia 预乘 RGBA8888 Pixmap 通过 UpdateLayeredWindow 零闪烁提交至 Win32 分层窗口
-unsafe fn present_pixmap_to_layered_window(
-    hwnd: HWND,
-    pixmap: &Pixmap,
-    pos_opt: Option<(i32, i32)>,
-) {
-    let w = pixmap.width() as i32;
-    let h = pixmap.height() as i32;
-    if w <= 0 || h <= 0 {
-        return;
+unsafe fn find_taskbar_hwnd(prefer_secondary: bool) -> HWND {
+    let primary_class = if prefer_secondary {
+        shell_sec_tray_class()
+    } else {
+        shell_tray_class()
+    };
+    let mut tb_hwnd = FindWindowW(primary_class.as_ptr(), null());
+    if tb_hwnd.is_null() && prefer_secondary {
+        tb_hwnd = FindWindowW(shell_tray_class().as_ptr(), null());
     }
-
-    let screen_dc = GetDC(null_mut());
-    if screen_dc.is_null() {
-        return;
-    }
-    let mem_dc = CreateCompatibleDC(screen_dc);
-    if mem_dc.is_null() {
-        ReleaseDC(null_mut(), screen_dc);
-        return;
-    }
-
-    let mut bmi: BITMAPINFO = std::mem::zeroed();
-    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-    bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -h; // top-down DIB
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    let mut bits_ptr: *mut std::ffi::c_void = null_mut();
-    let hbitmap = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, null_mut(), 0);
-    if !hbitmap.is_null() && !bits_ptr.is_null() {
-        let src = pixmap.data();
-        let dst = std::slice::from_raw_parts_mut(bits_ptr as *mut u8, (w * h * 4) as usize);
-        // RGBA -> BGRA (both premultiplied)
-        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-            d[0] = s[2];
-            d[1] = s[1];
-            d[2] = s[0];
-            d[3] = s[3];
-        }
-
-        let old_obj = SelectObject(mem_dc, hbitmap as _);
-        let size = SIZE { cx: w, cy: h };
-        let pt_src = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        let mut pt_dst_val = POINT { x: 0, y: 0 };
-        let pt_dst_ptr = if let Some((px, py)) = pos_opt {
-            pt_dst_val.x = px;
-            pt_dst_val.y = py;
-            &pt_dst_val as *const POINT
-        } else {
-            null()
-        };
-
-        UpdateLayeredWindow(
-            hwnd,
-            screen_dc,
-            pt_dst_ptr,
-            &size,
-            mem_dc,
-            &pt_src,
-            0,
-            &blend,
-            ULW_ALPHA,
-        );
-
-        SelectObject(mem_dc, old_obj);
-        DeleteObject(hbitmap as _);
-    }
-
-    DeleteDC(mem_dc);
-    ReleaseDC(null_mut(), screen_dc);
+    tb_hwnd
 }
 
-unsafe fn find_taskbar_target_rect(cfg: &MonitorConfig, renderer: &FluentRenderer) -> Option<(HWND, i32, i32, f32, f32, f32)> {
-    let class_name = if cfg.taskbar_monitor == "secondary" {
-        wide("Shell_SecondaryTrayWnd")
-    } else {
-        wide("Shell_TrayWnd")
-    };
-    let mut tb_hwnd = FindWindowW(class_name.as_ptr(), null());
-    if tb_hwnd.is_null() && cfg.taskbar_monitor == "secondary" {
-        let primary = wide("Shell_TrayWnd");
-        tb_hwnd = FindWindowW(primary.as_ptr(), null());
+struct TaskbarGeometryKey {
+    tb_hwnd: isize,
+    tb_rect: (i32, i32, i32, i32),
+    notify_left: i32,
+    dpi: u32,
+    layout: String,
+    position: String,
+    offset_x: i32,
+    custom_x: Option<i32>,
+    custom_y: Option<i32>,
+    slots: Vec<String>,
+    labels: std::collections::HashMap<String, String>,
+}
+
+impl TaskbarGeometryKey {
+    /// 命中路径零堆分配直接按引用比对配置字段
+    fn matches(
+        &self,
+        tb_hwnd: isize,
+        tb_rect: (i32, i32, i32, i32),
+        notify_left: i32,
+        dpi: u32,
+        cfg: &MonitorConfig,
+    ) -> bool {
+        self.tb_hwnd == tb_hwnd
+            && self.tb_rect == tb_rect
+            && self.notify_left == notify_left
+            && self.dpi == dpi
+            && self.layout == cfg.taskbar_layout
+            && self.position == cfg.taskbar_position
+            && self.offset_x == cfg.taskbar_offset_x
+            && self.custom_x == cfg.taskbar_x
+            && self.custom_y == cfg.taskbar_y
+            && self.slots == cfg.display_slots
+            && self.labels == cfg.metric_labels
     }
+}
+
+struct CachedTaskbarRect {
+    key: TaskbarGeometryKey,
+    target: (HWND, i32, i32, f32, f32, f32),
+}
+
+unsafe fn find_taskbar_target_rect_cached(
+    cfg: &MonitorConfig,
+    renderer: &mut FluentRenderer,
+    cache: &mut Option<CachedTaskbarRect>,
+) -> Option<(HWND, i32, i32, f32, f32, f32)> {
+    let tb_hwnd = find_taskbar_hwnd(cfg.taskbar_monitor == "secondary");
     if tb_hwnd.is_null() {
+        *cache = None;
         return None;
     }
 
@@ -313,8 +456,46 @@ unsafe fn find_taskbar_target_rect(cfg: &MonitorConfig, renderer: &FluentRendere
 
     let mut tb_rect: RECT = std::mem::zeroed();
     if GetWindowRect(tb_hwnd, &mut tb_rect) == 0 {
+        *cache = None;
         return None;
     }
+
+    let notify_left = if cfg.taskbar_position == "right" {
+        let notify_hwnd = FindWindowExW(tb_hwnd, null_mut(), tray_notify_class().as_ptr(), null());
+        if !notify_hwnd.is_null() {
+            let mut nr: RECT = std::mem::zeroed();
+            if GetWindowRect(notify_hwnd, &mut nr) != 0 {
+                nr.left
+            } else {
+                0
+            }
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+
+    let tb_tuple = (tb_rect.left, tb_rect.top, tb_rect.right, tb_rect.bottom);
+    if let Some(ref c) = cache {
+        if c.key.matches(tb_hwnd as isize, tb_tuple, notify_left, dpi, cfg) {
+            return Some(c.target);
+        }
+    }
+
+    let key = TaskbarGeometryKey {
+        tb_hwnd: tb_hwnd as isize,
+        tb_rect: tb_tuple,
+        notify_left,
+        dpi,
+        layout: cfg.taskbar_layout.clone(),
+        position: cfg.taskbar_position.clone(),
+        offset_x: cfg.taskbar_offset_x,
+        custom_x: cfg.taskbar_x,
+        custom_y: cfg.taskbar_y,
+        slots: cfg.display_slots.clone(),
+        labels: cfg.metric_labels.clone(),
+    };
 
     let tb_w = (tb_rect.right - tb_rect.left).max(1);
     let tb_h = (tb_rect.bottom - tb_rect.top).max(1);
@@ -327,23 +508,23 @@ unsafe fn find_taskbar_target_rect(cfg: &MonitorConfig, renderer: &FluentRendere
 
     let (x, y) = match cfg.taskbar_position.as_str() {
         "custom" => {
+            let (mon_r, _) = monitor_rects_from_hmonitor(MonitorFromWindow(
+                tb_hwnd,
+                MONITOR_DEFAULTTONEAREST,
+            ));
             let cx = cfg
                 .taskbar_x
                 .unwrap_or_else(|| tb_rect.left + (10.0 * scale).round() as i32)
-                .clamp(tb_rect.left, (tb_rect.right - phys_w).max(tb_rect.left));
-            let cy = cfg.taskbar_y.unwrap_or(default_y);
+                .clamp(mon_r.left, (mon_r.right - phys_w).max(mon_r.left));
+            let cy = cfg
+                .taskbar_y
+                .unwrap_or(default_y)
+                .clamp(mon_r.top, (mon_r.bottom - phys_h).max(mon_r.top));
             (cx, cy)
         }
         "right" => {
-            let notify_class = wide("TrayNotifyWnd");
-            let notify_hwnd = FindWindowExW(tb_hwnd, null_mut(), notify_class.as_ptr(), null());
-            let base_x = if !notify_hwnd.is_null() {
-                let mut nr: RECT = std::mem::zeroed();
-                if GetWindowRect(notify_hwnd, &mut nr) != 0 {
-                    (nr.left - phys_w - (8.0 * scale).round() as i32).max(tb_rect.left + 6)
-                } else {
-                    tb_rect.right - phys_w - (120.0 * scale).round() as i32
-                }
+            let base_x = if notify_left > 0 {
+                (notify_left - phys_w - (8.0 * scale).round() as i32).max(tb_rect.left + 6)
             } else {
                 tb_rect.left + (tb_w - phys_w - (16.0 * scale).round() as i32).max(4)
             };
@@ -353,7 +534,6 @@ unsafe fn find_taskbar_target_rect(cfg: &MonitorConfig, renderer: &FluentRendere
             )
         }
         _ => {
-            // "left": 贴合任务栏最左侧
             let base_x = tb_rect.left + (10.0 * scale).round() as i32;
             (
                 (base_x + offset_phys).clamp(tb_rect.left, (tb_rect.right - phys_w).max(tb_rect.left)),
@@ -361,7 +541,9 @@ unsafe fn find_taskbar_target_rect(cfg: &MonitorConfig, renderer: &FluentRendere
             )
         }
     };
-    Some((tb_hwnd, x, y, logical_w, logical_h, scale))
+    let target = (tb_hwnd, x, y, logical_w, logical_h, scale);
+    *cache = Some(CachedTaskbarRect { key, target });
+    Some(target)
 }
 
 unsafe fn show_native_context_menu(hwnd: HWND, ctx: &WinContext) {
@@ -370,14 +552,15 @@ unsafe fn show_native_context_menu(hwnd: HWND, ctx: &WinContext) {
         .lock()
         .map(|g| {
             let names = g
-                .snapshot
+                .interfaces_snap
                 .as_ref()
+                .or(g.snapshot.as_ref())
                 .map(|s| {
                     s.interfaces
                         .iter()
                         .take(16)
                         .map(|iface| {
-                            let label = if iface.rx_bps + iface.tx_bps > 0 {
+                            let label = if iface.rx_bps.saturating_add(iface.tx_bps) > 0 {
                                 format!(
                                     "{}  (↓{} ↑{})",
                                     iface.name,
@@ -414,15 +597,9 @@ unsafe fn show_native_context_menu(hwnd: HWND, ctx: &WinContext) {
     add_item(hmenu, CMD_OPEN_SETTINGS, "偏好设置", None);
     AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
 
-    // 二级子菜单：选择网络连接
     let hnet = CreatePopupMenu();
     if !hnet.is_null() {
-        add_item(
-            hnet,
-            CMD_NET_AUTO,
-            "自动",
-            Some(cfg.net_interface == "auto"),
-        );
+        add_item(hnet, CMD_NET_AUTO, "自动", Some(cfg.net_interface == "auto"));
         add_item(
             hnet,
             CMD_NET_ALL,
@@ -444,7 +621,6 @@ unsafe fn show_native_context_menu(hwnd: HWND, ctx: &WinContext) {
         AppendMenuW(hmenu, MF_POPUP, hnet as usize, sub_title.as_ptr());
     }
 
-    // 二级子菜单：任务栏监视条样式
     let htb = CreatePopupMenu();
     if !htb.is_null() {
         add_item(
@@ -475,21 +651,15 @@ unsafe fn show_native_context_menu(hwnd: HWND, ctx: &WinContext) {
     add_item(hmenu, CMD_TOGGLE_TASKBAR, "任务栏监视条", Some(cfg.show_taskbar));
     add_item(hmenu, CMD_TOGGLE_LOCK, "锁定位置", Some(cfg.lock_position));
     add_item(hmenu, CMD_TOGGLE_EDGE_DOCK_BALL, "靠边缩为圆球", Some(cfg.edge_dock_ball));
-    add_item(
-        hmenu,
-        CMD_TOGGLE_CLICK_THROUGH,
-        "鼠标穿透",
-        Some(cfg.click_through),
-    );
+    add_item(hmenu, CMD_TOGGLE_CLICK_THROUGH, "鼠标穿透", Some(cfg.click_through));
     AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
     add_item(hmenu, CMD_RESET_TODAY, "重置今日流量", None);
 
     ctx.menu_open.store(true, Ordering::Release);
     ctx.hover_anchor_hwnd.store(0, Ordering::Release);
-    if let Ok(hh) = ctx.hover_hwnd.lock() {
-        if *hh != 0 {
-            ShowWindow(*hh as HWND, SW_HIDE);
-        }
+    let hh = ctx.hover_hwnd.load(Ordering::Acquire);
+    if hh != 0 {
+        ShowWindow(hh as HWND, SW_HIDE);
     }
 
     let mut pt: POINT = std::mem::zeroed();
@@ -504,12 +674,21 @@ unsafe fn show_native_context_menu(hwnd: HWND, ctx: &WinContext) {
         hwnd,
         null(),
     ) as u32;
-    // MSDN 标准修复：弹出菜单结束后发送 WM_NULL 清理线程菜单模态状态，并恢复窗口置顶避免被任务栏吞掉后续点击
     PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(hmenu);
+    let is_floating = ctx.floating_hwnd.load(Ordering::Acquire) == hwnd as isize;
+    let keep_topmost = if is_floating {
+        cfg.always_on_top
+    } else {
+        true
+    };
     SetWindowPos(
         hwnd,
-        HWND_TOPMOST,
+        if keep_topmost {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        },
         0,
         0,
         0,
@@ -546,7 +725,13 @@ unsafe fn show_native_context_menu(hwnd: HWND, ctx: &WinContext) {
     }
 }
 
-unsafe fn sync_tray_icon(hwnd: HWND, ctx: &WinContext, show: bool, tooltip: &str) {
+unsafe fn sync_tray_icon(
+    hwnd: HWND,
+    ctx: &WinContext,
+    show: bool,
+    tooltip: &str,
+    hicon: HICON,
+) {
     let already_added = ctx.tray_added.load(Ordering::Acquire);
     if !show {
         if already_added {
@@ -564,20 +749,19 @@ unsafe fn sync_tray_icon(hwnd: HWND, ctx: &WinContext, show: bool, tooltip: &str
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     nid.hWnd = hwnd;
     nid.uID = TRAY_UID;
-    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-    nid.uCallbackMessage = WM_TRAY_CALLBACK;
-    nid.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
-
-    let tip_utf16: Vec<u16> = tooltip.encode_utf16().take(127).collect();
-    for (i, ch) in tip_utf16.into_iter().enumerate() {
+    for (i, ch) in tooltip.encode_utf16().take(127).enumerate() {
         nid.szTip[i] = ch;
     }
 
     if !already_added {
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = WM_TRAY_CALLBACK;
+        nid.hIcon = hicon;
         if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
             ctx.tray_added.store(true, Ordering::Release);
         }
     } else {
+        nid.uFlags = NIF_TIP;
         Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 }
@@ -592,34 +776,59 @@ unsafe extern "system" fn wnd_proc(
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     };
 
-    let is_floating = ctx
-        .floating_hwnd
-        .lock()
-        .map(|h| *h == hwnd as isize)
-        .unwrap_or(false);
+    let is_floating = ctx.floating_hwnd.load(Ordering::Acquire) == hwnd as isize;
+    let is_taskbar = ctx.taskbar_hwnd.load(Ordering::Acquire) == hwnd as isize;
+    let tb_created = ctx.taskbar_created_msg.load(Ordering::Relaxed);
+    if tb_created != 0 && msg == tb_created {
+        ctx.taskbar_created_dirty.store(true, Ordering::Release);
+        return 0;
+    }
 
     match msg {
+        WM_APP_WAKE => return 0,
+        WM_MOUSEMOVE => {
+            if is_taskbar
+                && !ctx.menu_open.load(Ordering::Acquire)
+                && !ctx.hover_tracking.swap(true, Ordering::AcqRel)
+            {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_HOVER | TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: HOVER_DWELL_MS,
+                };
+                if TrackMouseEvent(&mut tme) == 0 {
+                    ctx.hover_tracking.store(false, Ordering::Release);
+                }
+            }
+        }
+        WM_MOUSEHOVER => {
+            if is_taskbar && !ctx.menu_open.load(Ordering::Acquire) {
+                if ctx.hover_anchor_hwnd.swap(hwnd as isize, Ordering::AcqRel) != hwnd as isize {
+                    ctx.hover_dirty.store(true, Ordering::Release);
+                }
+            }
+            return 0;
+        }
+        WM_MOUSELEAVE => {
+            if is_taskbar {
+                ctx.hover_tracking.store(false, Ordering::Release);
+                if ctx.hover_anchor_hwnd.swap(0, Ordering::AcqRel) != 0 {
+                    ctx.hover_dirty.store(true, Ordering::Release);
+                }
+            }
+            return 0;
+        }
         WM_NCHITTEST => {
-            if is_floating {
-                let click_through = ctx
-                    .shared
-                    .lock()
-                    .map(|g| g.config.click_through)
-                    .unwrap_or(false);
-                if click_through {
-                    // 按住 Ctrl 键时临时解除鼠标穿透，方便拖拽或右键操作
-                    let ctrl_down = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
-                    if !ctrl_down {
-                        return HTTRANSPARENT as LRESULT;
-                    }
+            if is_floating && ctx.click_through.load(Ordering::Acquire) {
+                let ctrl_down = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+                if !ctrl_down {
+                    return HTTRANSPARENT as LRESULT;
                 }
             }
             return HTCLIENT as LRESULT;
         }
-        WM_MOUSEACTIVATE => {
-            // 点击悬浮窗或任务栏监视条时不抢占焦点，避免触发 Shell_TrayWnd Z-order 重排闪烁
-            return MA_NOACTIVATE as LRESULT;
-        }
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         WM_WINDOWPOSCHANGING => {
             if !is_floating && lparam != 0 {
                 let wp = lparam as *mut WINDOWPOS;
@@ -630,46 +839,35 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_SETCURSOR => {
             if (lparam as u32 & 0xFFFF) == HTCLIENT {
-                SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
-                return 1;
+                let cursor = ctx.cached_cursor.load(Ordering::Acquire) as HCURSOR;
+                if !cursor.is_null() {
+                    SetCursor(cursor);
+                    return 1;
+                }
             }
         }
         WM_LBUTTONDOWN => {
+            if is_taskbar {
+                ctx.hover_tracking.store(false, Ordering::Release);
+            }
             ctx.hover_anchor_hwnd.store(0, Ordering::Release);
             ctx.hover_dirty.store(true, Ordering::Release);
-            if is_floating {
-                let locked = ctx
-                    .shared
-                    .lock()
-                    .map(|g| g.config.lock_position)
-                    .unwrap_or(false);
-                if !locked {
-                    ReleaseCapture();
-                    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
-                    return 0;
-                }
+            let allow_drag = if is_floating {
+                !ctx.lock_position.load(Ordering::Acquire)
             } else {
-                let is_custom_tb = ctx
-                    .shared
-                    .lock()
-                    .map(|g| g.config.taskbar_position == "custom")
-                    .unwrap_or(false);
-                if is_custom_tb {
-                    ReleaseCapture();
-                    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
-                    return 0;
-                }
+                ctx.taskbar_custom.load(Ordering::Acquire)
+            };
+            if allow_drag {
+                ReleaseCapture();
+                SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+                return 0;
             }
         }
         WM_EXITSIZEMOVE => {
             let mut r: RECT = std::mem::zeroed();
             if GetWindowRect(hwnd, &mut r) != 0 {
                 if is_floating {
-                    let edge_dock_enabled = ctx
-                        .shared
-                        .lock()
-                        .map(|g| g.config.edge_dock_ball)
-                        .unwrap_or(true);
+                    let edge_dock_enabled = ctx.edge_dock_ball.load(Ordering::Acquire);
                     let (_, work_r) = get_monitor_rects(hwnd);
                     let dpi = GetDpiForWindow(hwnd);
                     let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
@@ -696,7 +894,7 @@ unsafe extern "system" fn wnd_proc(
                         scale,
                         edge_dock_enabled,
                     );
-                    ctx.dock_side.store(next_dock, Ordering::Release);
+                    set_dock_side(ctx, next_dock);
                     if next_dock != prev_dock || nx != r.left || ny != r.top {
                         if let Ok(mut pending) = ctx.pending_float_pos.lock() {
                             *pending = Some((nx, ny));
@@ -715,6 +913,9 @@ unsafe extern "system" fn wnd_proc(
             return 0;
         }
         WM_RBUTTONUP => {
+            if is_taskbar {
+                ctx.hover_tracking.store(false, Ordering::Release);
+            }
             ctx.hover_anchor_hwnd.store(0, Ordering::Release);
             ctx.hover_dirty.store(true, Ordering::Release);
             show_native_context_menu(hwnd, ctx);
@@ -730,7 +931,7 @@ unsafe extern "system" fn wnd_proc(
             return 0;
         }
         WM_DESTROY => {
-            sync_tray_icon(hwnd, ctx, false, "");
+            sync_tray_icon(hwnd, ctx, false, "", null_mut());
             PostQuitMessage(0);
             return 0;
         }
@@ -740,15 +941,24 @@ unsafe extern "system" fn wnd_proc(
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
+fn sync_ctx_flags(ctx: &WinContext, cfg: &MonitorConfig) {
+    ctx.click_through.store(cfg.click_through, Ordering::Release);
+    ctx.lock_position.store(cfg.lock_position, Ordering::Release);
+    ctx.edge_dock_ball.store(cfg.edge_dock_ball, Ordering::Release);
+    ctx.taskbar_custom
+        .store(cfg.taskbar_position == "custom", Ordering::Release);
+}
+
 pub fn run_loop(
     shared: Arc<Mutex<SharedRenderState>>,
-    #[allow(dead_code)]
     shutdown: Arc<AtomicBool>,
     on_action: ActionCallback,
 ) {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let hinstance = GetModuleHandleW(null());
+        let arrow_cursor = LoadCursorW(null_mut(), IDC_ARROW);
+        let tray_hicon = LoadIconW(null_mut(), IDI_APPLICATION);
         let class_name = wide("LukitMonitorOverlayWnd");
         let wc = WNDCLASSW {
             style: CS_DBLCLKS,
@@ -757,25 +967,46 @@ pub fn run_loop(
             cbWndExtra: 0,
             hInstance: hinstance,
             hIcon: null_mut(),
-            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hCursor: arrow_cursor,
             hbrBackground: null_mut(),
             lpszMenuName: null(),
             lpszClassName: class_name.as_ptr(),
         };
         RegisterClassW(&wc);
 
+        let hover_visible_flag = shared
+            .lock()
+            .ok()
+            .map(|g| Arc::clone(&g.hover_visible))
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let floating_docked_flag = shared
+            .lock()
+            .ok()
+            .map(|g| Arc::clone(&g.floating_docked))
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let tb_created_name = wide("TaskbarCreated");
+        let tb_created_msg = RegisterWindowMessageW(tb_created_name.as_ptr());
+
         let ctx = Arc::new(WinContext {
             shared: Arc::clone(&shared),
-            shutdown: Arc::clone(&shutdown),
             on_action,
-            floating_hwnd: Mutex::new(0),
-            taskbar_hwnd: Mutex::new(0),
-            hover_hwnd: Mutex::new(0),
+            floating_hwnd: AtomicIsize::new(0),
+            taskbar_hwnd: AtomicIsize::new(0),
+            hover_hwnd: AtomicIsize::new(0),
             hover_anchor_hwnd: AtomicIsize::new(0),
             hover_dirty: AtomicBool::new(false),
+            hover_tracking: AtomicBool::new(false),
+            taskbar_created_msg: AtomicU32::new(tb_created_msg),
+            taskbar_created_dirty: AtomicBool::new(false),
             menu_open: AtomicBool::new(false),
             tray_added: AtomicBool::new(false),
+            click_through: AtomicBool::new(false),
+            lock_position: AtomicBool::new(false),
+            edge_dock_ball: AtomicBool::new(true),
+            taskbar_custom: AtomicBool::new(false),
+            cached_cursor: AtomicIsize::new(arrow_cursor as isize),
             dock_side: AtomicU8::new(0),
+            floating_docked_flag,
             dock_dirty: AtomicBool::new(false),
             pending_float_pos: Mutex::new(None),
             normal_float_w: AtomicI32::new(216),
@@ -790,9 +1021,12 @@ pub fn run_loop(
         let (init_x, init_y) = shared
             .lock()
             .ok()
-            .and_then(|g| match (g.config.floating_x, g.config.floating_y) {
-                (Some(x), Some(y)) => Some((x, y)),
-                _ => None,
+            .map(|g| {
+                sync_ctx_flags(&ctx, &g.config);
+                match (g.config.floating_x, g.config.floating_y) {
+                    (Some(x), Some(y)) => (x, y),
+                    _ => (screen_w - 240, screen_h - 150),
+                }
             })
             .unwrap_or((screen_w - 240, screen_h - 150));
 
@@ -826,10 +1060,6 @@ pub fn run_loop(
             hinstance,
             null(),
         );
-
-        if let Ok(mut g) = ctx.floating_hwnd.lock() {
-            *g = floating_hwnd as isize;
-        }
         let title_hover = wide("Lukit Performance Hover Card");
         let hover_hwnd = CreateWindowExW(
             ex_style | WS_EX_TRANSPARENT,
@@ -845,27 +1075,32 @@ pub fn run_loop(
             hinstance,
             null(),
         );
-        if let Ok(mut g) = ctx.taskbar_hwnd.lock() {
-            *g = taskbar_hwnd as isize;
-        }
-        if let Ok(mut g) = ctx.hover_hwnd.lock() {
-            *g = hover_hwnd as isize;
-        }
 
-        if !floating_hwnd.is_null() {
-            SetTimer(floating_hwnd, TIMER_RENDER, 120, None);
-        }
+        ctx.floating_hwnd.store(floating_hwnd as isize, Ordering::Release);
+        ctx.taskbar_hwnd.store(taskbar_hwnd as isize, Ordering::Release);
+        ctx.hover_hwnd.store(hover_hwnd as isize, Ordering::Release);
+        WAKE_HWND.store(floating_hwnd as isize, Ordering::Release);
 
-        let renderer = FluentRenderer::new();
+        let mut renderer = FluentRenderer::new();
+        let mut float_surf = LayeredSurface::new();
+        let mut taskbar_surf = LayeredSurface::new();
+        let mut hover_surf = LayeredSurface::new();
+        let mut tb_cache: Option<CachedTaskbarRect> = None;
         let mut msg: MSG = std::mem::zeroed();
         let mut float_positioned = false;
         let mut floating_visible = false;
         let mut taskbar_visible = false;
         let mut hover_visible = false;
-        let mut hover_candidate: isize = 0;
-        let mut hover_dwell_ms: u32 = 0;
+        let mut last_always_on_top: Option<bool> = None;
+        let mut last_float_sig: Option<u64> = None;
+        let mut last_float_dims: (i32, i32) = (0, 0);
+        let mut last_tb_sig: Option<u64> = None;
+        let mut last_tb_pos: (i32, i32) = (i32::MIN, i32::MIN);
+        let mut last_hover_sig: Option<u64> = None;
+        let mut last_tray_sig: Option<u64> = None;
+        let mut last_show_tray = false;
+        let mut hover_hidden_at: Option<Instant> = None;
         let mut bound_tb_owner: isize = 0;
-        let mut last_owner_check_tick: u32 = 0;
 
         while !shutdown.load(Ordering::Acquire) {
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -876,109 +1111,109 @@ pub fn run_loop(
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            if shutdown.load(Ordering::Acquire) {
+                break;
+            }
 
-            // 基于 GetCursorPos + GetWindowRect 的可靠悬停检测（不依赖易丢失 WM_MOUSELEAVE 的 TrackMouseEvent）
-            {
-                let mut cur_candidate: isize = 0;
-                if !ctx.menu_open.load(Ordering::Acquire) {
-                    let mut pt: POINT = std::mem::zeroed();
-                    if GetCursorPos(&mut pt) != 0 {
-                        if taskbar_visible && !taskbar_hwnd.is_null() {
-                            let mut r: RECT = std::mem::zeroed();
-                            if GetWindowRect(taskbar_hwnd, &mut r) != 0
-                                && pt.x >= r.left
-                                && pt.x <= r.right
-                                && pt.y >= r.top
-                                && pt.y <= r.bottom
-                            {
-                                cur_candidate = taskbar_hwnd as isize;
-                            }
-                        }
-                        // 仅任务栏监视条悬停时展示详情弹卡，桌面悬浮窗悬停不弹窗
-                    }
-                }
-
-                if cur_candidate != 0 {
-                    if cur_candidate == hover_candidate {
-                        hover_dwell_ms = hover_dwell_ms.saturating_add(60);
-                    } else {
-                        hover_candidate = cur_candidate;
-                        hover_dwell_ms = 0;
-                    }
-                    if hover_dwell_ms >= 360
-                        && ctx.hover_anchor_hwnd.load(Ordering::Acquire) != cur_candidate
-                    {
-                        ctx.hover_anchor_hwnd.store(cur_candidate, Ordering::Release);
-                        ctx.hover_dirty.store(true, Ordering::Release);
-                    }
-                } else {
-                    hover_candidate = 0;
-                    hover_dwell_ms = 0;
-                    if ctx.hover_anchor_hwnd.swap(0, Ordering::AcqRel) != 0 {
-                        ctx.hover_dirty.store(true, Ordering::Release);
-                    }
-                }
+            // Explorer 重启后（TaskbarCreated）交由常规分支统一重绑 owner、恢复置顶层级并重建托盘图标
+            let tb_recreated = ctx.taskbar_created_dirty.swap(false, Ordering::AcqRel);
+            if tb_recreated {
+                bound_tb_owner = 0;
+                tb_cache = None;
+                last_tb_sig = None;
+                last_tb_pos = (i32::MIN, i32::MIN);
+                ctx.tray_added.store(false, Ordering::Release);
+                last_show_tray = false;
+                last_tray_sig = None;
             }
 
             let hover_trigger = ctx.hover_dirty.swap(false, Ordering::AcqRel);
             let dock_trigger = ctx.dock_dirty.swap(false, Ordering::AcqRel);
-            let maybe_frame = {
-                if let Ok(mut guard) = shared.lock() {
-                    if guard.dirty || hover_trigger || dock_trigger {
-                        let was_dirty = guard.dirty;
-                        guard.dirty = false;
-                        guard.snapshot.clone().map(|s| {
-                            (
-                                s,
-                                guard.traffic.clone(),
-                                guard.config.clone(),
-                                guard.theme.clone(),
-                                guard.fullscreen,
-                                was_dirty,
-                            )
-                        })
-                    } else {
-                        None
-                    }
+            let maybe_frame = shared.lock().ok().and_then(|mut guard| {
+                let any_dirty = guard.float_dirty
+                    || guard.taskbar_dirty
+                    || guard.hover_dirty
+                    || guard.force_reposition
+                    || hover_trigger
+                    || dock_trigger
+                    || tb_recreated;
+                if any_dirty {
+                    let f_dirty =
+                        guard.float_dirty || dock_trigger || guard.force_reposition || tb_recreated;
+                    let t_dirty = guard.taskbar_dirty || guard.force_reposition || tb_recreated;
+                    let h_dirty = guard.hover_dirty || hover_trigger || guard.force_reposition;
+                    let force_repo = guard.force_reposition || tb_recreated;
+                    guard.float_dirty = false;
+                    guard.taskbar_dirty = false;
+                    guard.hover_dirty = false;
+                    guard.force_reposition = false;
+                    guard.snapshot.clone().map(|s| {
+                        (
+                            s,
+                            guard.traffic_summary,
+                            guard.config.clone(),
+                            guard.theme.clone(),
+                            guard.fullscreen,
+                            f_dirty,
+                            t_dirty,
+                            h_dirty,
+                            force_repo,
+                        )
+                    })
                 } else {
                     None
                 }
-            };
+            });
 
-            if let Some((snap, traffic, cfg, theme, fullscreen, was_dirty)) = maybe_frame {
+            if let Some((snap, traffic_summary, cfg, theme, fullscreen, f_dirty, t_dirty, h_dirty, force_repo)) = maybe_frame {
+                if force_repo {
+                    tb_cache = None;
+                    last_float_sig = None;
+                    last_tb_sig = None;
+                    last_hover_sig = None;
+                }
+                sync_ctx_flags(&ctx, &cfg);
                 let hide_all = cfg.hide_on_fullscreen && fullscreen;
 
-                // 1. 桌面悬浮窗（贴边自动缩球 + 四边防越界自动对齐 + 打开时自动校正）
-                if !floating_hwnd.is_null() {
+                // 1. 桌面悬浮窗（仅在 float_dirty 时更新；命中渲染签名则跳过光栅化与 GDI 提交）
+                if f_dirty && !floating_hwnd.is_null() {
                     if cfg.show_floating && !hide_all {
                         if !cfg.edge_dock_ball && ctx.dock_side.load(Ordering::Acquire) != 0 {
-                            expand_from_dock(floating_hwnd, &ctx);
+                            expand_from_dock(floating_hwnd, &ctx, false);
                         }
                         let dpi = GetDpiForWindow(floating_hwnd);
                         let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
 
-                        let (pm, pos_opt) = if !floating_visible {
-                            // 首次启动或重新开启桌面悬浮窗：若已位于边缘或超出屏幕，立即应用防越界对齐或缩为圆球
-                            let normal_pm = renderer.render_floating(&snap, &cfg, &theme, scale);
-                            let nw = normal_pm.width() as i32;
-                            let nh = normal_pm.height() as i32;
+                        if !floating_visible {
+                            let (lw, lh) = renderer.measure_floating_logical_size(&cfg);
+                            let nw = (lw * scale).round().max(32.0) as i32;
+                            let nh = (lh * scale).round().max(24.0) as i32;
                             ctx.normal_float_w.store(nw, Ordering::Release);
                             ctx.normal_float_h.store(nh, Ordering::Release);
 
                             let (cur_x, cur_y, cur_w, cur_h) = if !float_positioned {
-                                let sx = cfg.floating_x.unwrap_or(init_x);
-                                let sy = cfg.floating_y.unwrap_or(init_y);
-                                (sx, sy, nw, nh)
+                                (
+                                    cfg.floating_x.unwrap_or(init_x),
+                                    cfg.floating_y.unwrap_or(init_y),
+                                    nw,
+                                    nh,
+                                )
                             } else {
                                 let mut r: RECT = std::mem::zeroed();
                                 if GetWindowRect(floating_hwnd, &mut r) != 0 {
                                     (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1))
                                 } else {
-                                    (cfg.floating_x.unwrap_or(init_x), cfg.floating_y.unwrap_or(init_y), nw, nh)
+                                    (
+                                        cfg.floating_x.unwrap_or(init_x),
+                                        cfg.floating_y.unwrap_or(init_y),
+                                        nw,
+                                        nh,
+                                    )
                                 }
                             };
 
-                            let (_, work_r) = get_monitor_rects_for_point(cur_x + cur_w / 2, cur_y + cur_h / 2);
+                            let (_, work_r) =
+                                get_monitor_rects_for_point(cur_x + cur_w / 2, cur_y + cur_h / 2);
                             let (next_dock, nx, ny) = compute_floating_placement(
                                 cur_x,
                                 cur_y,
@@ -990,93 +1225,144 @@ pub fn run_loop(
                                 scale,
                                 cfg.edge_dock_ball,
                             );
-                            ctx.dock_side.store(next_dock, Ordering::Release);
+                            set_dock_side(&ctx, next_dock);
                             if let Ok(mut pending) = ctx.pending_float_pos.lock() {
                                 *pending = None;
                             }
                             float_positioned = true;
-                            let final_pm = if next_dock != 0 {
-                                renderer.render_floating_ball(&snap, &cfg, &theme, scale)
-                            } else {
-                                normal_pm
-                            };
-                            (final_pm, Some((nx, ny)))
-                        } else {
-                            let is_docked = cfg.edge_dock_ball && ctx.dock_side.load(Ordering::Acquire) != 0;
+                            let is_docked = next_dock != 0;
+                            let sig = FluentRenderer::floating_render_sig(&snap, &cfg, &theme, scale, is_docked);
                             let pm = if is_docked {
-                                renderer.render_floating_ball(&snap, &cfg, &theme, scale)
+                                renderer.render_floating_ball_into(&snap, &cfg, &theme, scale)
                             } else {
-                                let p = renderer.render_floating(&snap, &cfg, &theme, scale);
-                                ctx.normal_float_w.store(p.width() as i32, Ordering::Release);
-                                ctx.normal_float_h.store(p.height() as i32, Ordering::Release);
-                                p
+                                renderer.render_floating_into(&snap, &cfg, &theme, scale)
                             };
+                            last_float_dims = (pm.width() as i32, pm.height() as i32);
+                            last_float_sig = Some(sig);
+                            float_surf.present(floating_hwnd, pm, Some((nx, ny)));
+                            let z_insert = if cfg.always_on_top {
+                                HWND_TOPMOST
+                            } else {
+                                HWND_NOTOPMOST
+                            };
+                            SetWindowPos(
+                                floating_hwnd,
+                                z_insert,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                            );
+                            last_always_on_top = Some(cfg.always_on_top);
+                            ShowWindow(floating_hwnd, SW_SHOWNOACTIVATE);
+                            floating_visible = true;
+                        } else {
+                            let is_docked =
+                                cfg.edge_dock_ball && ctx.dock_side.load(Ordering::Acquire) != 0;
                             let pending_pos = ctx
                                 .pending_float_pos
                                 .lock()
                                 .ok()
                                 .and_then(|mut g| g.take());
-                            let pos_opt = if let Some(pos) = pending_pos {
-                                float_positioned = true;
-                                Some(pos)
-                            } else {
-                                // 布局切换或分辨率变化导致尺寸增大时，若超出屏幕边缘自动对齐回工作区内
-                                let mut r: RECT = std::mem::zeroed();
-                                if GetWindowRect(floating_hwnd, &mut r) != 0 {
-                                    let (_, work_r) = get_monitor_rects(floating_hwnd);
-                                    let pw = pm.width() as i32;
-                                    let ph = pm.height() as i32;
-                                    let cx = r.left.clamp(work_r.left, (work_r.right - pw).max(work_r.left));
-                                    let cy = r.top.clamp(work_r.top, (work_r.bottom - ph).max(work_r.top));
-                                    if cx != r.left || cy != r.top {
-                                        Some((cx, cy))
+                            let sig = FluentRenderer::floating_render_sig(&snap, &cfg, &theme, scale, is_docked);
+                            let need_redraw =
+                                last_float_sig != Some(sig) || pending_pos.is_some() || force_repo;
+                            if need_redraw {
+                                let pm = if is_docked {
+                                    let (lw, lh) = renderer.measure_floating_logical_size(&cfg);
+                                    ctx.normal_float_w
+                                        .store((lw * scale).round().max(32.0) as i32, Ordering::Release);
+                                    ctx.normal_float_h
+                                        .store((lh * scale).round().max(24.0) as i32, Ordering::Release);
+                                    renderer.render_floating_ball_into(&snap, &cfg, &theme, scale)
+                                } else {
+                                    let p = renderer.render_floating_into(&snap, &cfg, &theme, scale);
+                                    ctx.normal_float_w.store(p.width() as i32, Ordering::Release);
+                                    ctx.normal_float_h.store(p.height() as i32, Ordering::Release);
+                                    p
+                                };
+                                let pw = pm.width() as i32;
+                                let ph = pm.height() as i32;
+                                let dims_changed = (pw, ph) != last_float_dims;
+                                let pos_opt = if let Some(pos) = pending_pos {
+                                    float_positioned = true;
+                                    Some(pos)
+                                } else if dims_changed || force_repo {
+                                    let mut r: RECT = std::mem::zeroed();
+                                    if GetWindowRect(floating_hwnd, &mut r) != 0 {
+                                        let (_, work_r) = get_monitor_rects(floating_hwnd);
+                                        let cx = r
+                                            .left
+                                            .clamp(work_r.left, (work_r.right - pw).max(work_r.left));
+                                        let cy = r
+                                            .top
+                                            .clamp(work_r.top, (work_r.bottom - ph).max(work_r.top));
+                                        if cx != r.left || cy != r.top {
+                                            Some((cx, cy))
+                                        } else {
+                                            None
+                                        }
                                     } else {
                                         None
                                     }
                                 } else {
                                     None
-                                }
-                            };
-                            (pm, pos_opt)
-                        };
-                        present_pixmap_to_layered_window(floating_hwnd, &pm, pos_opt);
-                        let z_insert = if cfg.always_on_top {
-                            HWND_TOPMOST
-                        } else {
-                            HWND_NOTOPMOST
-                        };
-                        SetWindowPos(
-                            floating_hwnd,
-                            z_insert,
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-                        );
-                        if !floating_visible {
-                            ShowWindow(floating_hwnd, SW_SHOWNOACTIVATE);
-                            floating_visible = true;
+                                };
+                                last_float_dims = (pw, ph);
+                                last_float_sig = Some(sig);
+                                float_surf.present(floating_hwnd, pm, pos_opt);
+                            }
+                            if last_always_on_top != Some(cfg.always_on_top) {
+                                let z_insert = if cfg.always_on_top {
+                                    HWND_TOPMOST
+                                } else {
+                                    HWND_NOTOPMOST
+                                };
+                                SetWindowPos(
+                                    floating_hwnd,
+                                    z_insert,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                                );
+                                last_always_on_top = Some(cfg.always_on_top);
+                            }
                         }
                     } else if floating_visible {
                         ShowWindow(floating_hwnd, SW_HIDE);
                         floating_visible = false;
+                        last_float_sig = None;
                     }
                 }
 
-                // 2. 任务栏监控条（将 Shell_TrayWnd 设为 Owner，点击任务栏同步置顶不闪烁）
-                if !taskbar_hwnd.is_null() {
+                // 2. 任务栏监控条（缓存几何 + 命中签名跳过重绘）
+                if t_dirty && !taskbar_hwnd.is_null() {
                     if cfg.show_taskbar && !hide_all {
                         if let Some((tb_hwnd, tx, ty, lw, lh, scale)) =
-                            find_taskbar_target_rect(&cfg, &renderer)
+                            find_taskbar_target_rect_cached(&cfg, &mut renderer, &mut tb_cache)
                         {
                             let owner_changed = bound_tb_owner != tb_hwnd as isize;
                             if owner_changed {
                                 SetWindowLongPtrW(taskbar_hwnd, GWLP_HWNDPARENT, tb_hwnd as isize);
                                 bound_tb_owner = tb_hwnd as isize;
                             }
-                            let pm = renderer.render_taskbar_strip(&snap, &cfg, &theme, lw, lh, scale);
-                            present_pixmap_to_layered_window(taskbar_hwnd, &pm, Some((tx, ty)));
+                            let sig = FluentRenderer::taskbar_render_sig(&snap, &cfg, &theme, lw, lh, scale);
+                            let pos_changed = last_tb_pos != (tx, ty);
+                            if !taskbar_visible || owner_changed || pos_changed || last_tb_sig != Some(sig) {
+                                let pm = renderer
+                                    .render_taskbar_strip_into(&snap, &cfg, &theme, lw, lh, scale);
+                                let pos_arg = if !taskbar_visible || pos_changed || owner_changed {
+                                    Some((tx, ty))
+                                } else {
+                                    None
+                                };
+                                taskbar_surf.present(taskbar_hwnd, pm, pos_arg);
+                                last_tb_sig = Some(sig);
+                                last_tb_pos = (tx, ty);
+                            }
                             if !taskbar_visible || owner_changed {
                                 SetWindowPos(
                                     taskbar_hwnd,
@@ -1096,53 +1382,84 @@ pub fn run_loop(
                     } else if taskbar_visible {
                         ShowWindow(taskbar_hwnd, SW_HIDE);
                         taskbar_visible = false;
+                        last_tb_sig = None;
                     }
                 }
 
-                // 3. 可选独立托盘图标 + 动态数值 Tooltip
-                if !floating_hwnd.is_null() {
-                    let tip = format!(
-                        "性能监视器\n↑ {}  ↓ {}\nCPU {:.0}%  MEM {:.0}%",
-                        FluentRenderer::format_speed(snap.net_tx_bps, &cfg.speed_unit),
-                        FluentRenderer::format_speed(snap.net_rx_bps, &cfg.speed_unit),
-                        snap.cpu_usage,
-                        snap.mem_usage,
-                    );
-                    if was_dirty {
-                        sync_tray_icon(floating_hwnd, &ctx, cfg.show_tray_icon, &tip);
+                // 3. 可选独立托盘图标（未启用时零开销，启用时按量化签名跳过无效 format! 与 Shell_NotifyIconW）
+                if !floating_hwnd.is_null() && (f_dirty || t_dirty) {
+                    if cfg.show_tray_icon {
+                        let tray_sig = FluentRenderer::tray_tip_sig(&snap, &cfg);
+                        if !last_show_tray || last_tray_sig != Some(tray_sig) {
+                            let tip = format!(
+                                "性能监视器\n↑ {}  ↓ {}\nCPU {:.0}%  MEM {:.0}%",
+                                FluentRenderer::format_speed(snap.net_tx_bps, &cfg.speed_unit),
+                                FluentRenderer::format_speed(snap.net_rx_bps, &cfg.speed_unit),
+                                snap.cpu_usage,
+                                snap.mem_usage,
+                            );
+                            sync_tray_icon(floating_hwnd, &ctx, true, &tip, tray_hicon);
+                            last_tray_sig = Some(tray_sig);
+                            last_show_tray = true;
+                        }
+                    } else if last_show_tray {
+                        sync_tray_icon(floating_hwnd, &ctx, false, "", tray_hicon);
+                        last_tray_sig = None;
+                        last_show_tray = false;
                     }
                 }
 
-                // 4. 原生 Fluent 2 悬停详情弹卡
-                if !hover_hwnd.is_null() {
+                // 4. 原生 Fluent 2 悬停详情弹卡（仅在 h_dirty 时更新；刚显现时唤醒采集线程补采 Top 3 进程）
+                if h_dirty && !hover_hwnd.is_null() {
+                    let hide_hover = hide_all || !cfg.show_taskbar;
+                    if hide_hover {
+                        ctx.hover_anchor_hwnd.store(0, Ordering::Release);
+                        ctx.hover_tracking.store(false, Ordering::Release);
+                    }
                     let anchor_raw = ctx.hover_anchor_hwnd.load(Ordering::Acquire);
-                    if anchor_raw != 0 && !hide_all {
+                    if anchor_raw != 0 && !hide_hover {
                         let anchor_hwnd = anchor_raw as HWND;
                         let mut ar: RECT = std::mem::zeroed();
                         if GetWindowRect(anchor_hwnd, &mut ar) != 0 {
                             let dpi = GetDpiForWindow(anchor_hwnd);
                             let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
-                            let pm = renderer.render_hover_card(&snap, &traffic, &cfg, &theme, scale);
-                            let card_w = pm.width() as i32;
-                            let card_h = pm.height() as i32;
-                            let gap = (8.0 * scale).round() as i32;
-                            let (mon_r, _work_r) = get_monitor_rects(anchor_hwnd);
-                            let margin = (6.0 * scale).round() as i32;
-                            let min_x = mon_r.left + margin;
-                            let max_x = (mon_r.right - card_w - margin).max(min_x);
-                            let min_y = mon_r.top + margin;
-                            let max_y = (mon_r.bottom - card_h - margin).max(min_y);
+                            let sig = FluentRenderer::hover_render_sig(
+                                &snap,
+                                traffic_summary,
+                                &cfg,
+                                &theme,
+                                scale,
+                            );
+                            if !hover_visible || force_repo || last_hover_sig != Some(sig) {
+                                let pm = renderer.render_hover_card_into(
+                                    &snap,
+                                    traffic_summary,
+                                    &cfg,
+                                    &theme,
+                                    scale,
+                                );
+                                let card_w = pm.width() as i32;
+                                let card_h = pm.height() as i32;
+                                let gap = (8.0 * scale).round() as i32;
+                                let (mon_r, _work_r) = get_monitor_rects(anchor_hwnd);
+                                let margin = (6.0 * scale).round() as i32;
+                                let min_x = mon_r.left + margin;
+                                let max_x = (mon_r.right - card_w - margin).max(min_x);
+                                let min_y = mon_r.top + margin;
+                                let max_y = (mon_r.bottom - card_h - margin).max(min_y);
 
-                            let anchor_cx = (ar.left + ar.right) / 2;
-                            let px = (anchor_cx - card_w / 2).clamp(min_x, max_x);
-                            let py = if ar.top - card_h - gap >= min_y {
-                                ar.top - card_h - gap
-                            } else {
-                                (ar.bottom + gap).clamp(min_y, max_y)
-                            };
+                                let anchor_cx = (ar.left + ar.right) / 2;
+                                let px = (anchor_cx - card_w / 2).clamp(min_x, max_x);
+                                let py = if ar.top - card_h - gap >= min_y {
+                                    ar.top - card_h - gap
+                                } else {
+                                    (ar.bottom + gap).clamp(min_y, max_y)
+                                };
 
-                            present_pixmap_to_layered_window(hover_hwnd, &pm, Some((px, py)));
-                            if !hover_visible || hover_trigger {
+                                hover_surf.present(hover_hwnd, pm, Some((px, py)));
+                                last_hover_sig = Some(sig);
+                            }
+                            if !hover_visible {
                                 SetWindowPos(
                                     hover_hwnd,
                                     HWND_TOPMOST,
@@ -1154,44 +1471,53 @@ pub fn run_loop(
                                 );
                                 ShowWindow(hover_hwnd, SW_SHOWNOACTIVATE);
                                 hover_visible = true;
+                                hover_hidden_at = None;
+                                hover_visible_flag.store(true, Ordering::Release);
+                                (ctx.on_action)(ShellAction::HoverOpened);
                             }
                         }
                     } else if hover_visible {
                         ShowWindow(hover_hwnd, SW_HIDE);
                         hover_visible = false;
+                        hover_hidden_at = Some(Instant::now());
+                        last_hover_sig = None;
+                        hover_visible_flag.store(false, Ordering::Release);
                     }
                 }
             }
 
-            // 低频检测 Explorer 重启（每 ~2s 检查一次 Shell_TrayWnd 句柄是否变化并自动重绑 Owner）
-            last_owner_check_tick = last_owner_check_tick.wrapping_add(1);
-            if last_owner_check_tick % 32 == 0 && !taskbar_hwnd.is_null() && taskbar_visible {
-                let cfg_opt = shared.lock().ok().map(|g| g.config.clone());
-                if let Some(cfg) = cfg_opt {
-                    if let Some((tb_hwnd, _, _, _, _, _)) = find_taskbar_target_rect(&cfg, &renderer) {
-                        if bound_tb_owner != tb_hwnd as isize {
-                            SetWindowLongPtrW(taskbar_hwnd, GWLP_HWNDPARENT, tb_hwnd as isize);
-                            bound_tb_owner = tb_hwnd as isize;
-                            SetWindowPos(
-                                taskbar_hwnd,
-                                HWND_TOPMOST,
-                                0,
-                                0,
-                                0,
-                                0,
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-                            );
+            // 悬停卡未显示且无中文标签时释放 ~18.8 MB 中文字体内存（兼容因中文标签加载后又切回英文的场景）
+            if !hover_visible && renderer.has_cjk_loaded() {
+                if let Some(hidden_since) = hover_hidden_at {
+                    if hidden_since.elapsed().as_secs() >= 30 {
+                        if let Ok(g) = shared.lock() {
+                            renderer.release_cjk_if_idle(&g.config);
                         }
+                        hover_hidden_at = None;
                     }
+                } else {
+                    hover_hidden_at = Some(Instant::now());
                 }
+            } else if hover_visible || !renderer.has_cjk_loaded() {
+                hover_hidden_at = None;
             }
 
-            std::thread::sleep(std::time::Duration::from_millis(60));
+            let wait_ms = if !hover_visible && renderer.has_cjk_loaded() {
+                if let Some(hidden_since) = hover_hidden_at {
+                    let elapsed = hidden_since.elapsed().as_millis() as u64;
+                    30_000u64.saturating_sub(elapsed).clamp(100, 5_000) as u32
+                } else {
+                    5_000
+                }
+            } else {
+                5_000
+            };
+            let _ = MsgWaitForMultipleObjects(0, null(), 0, wait_ms, QS_ALLINPUT);
         }
 
+        WAKE_HWND.store(0, Ordering::Release);
         if !floating_hwnd.is_null() {
-            KillTimer(floating_hwnd, TIMER_RENDER);
-            sync_tray_icon(floating_hwnd, &ctx, false, "");
+            sync_tray_icon(floating_hwnd, &ctx, false, "", tray_hicon);
             DestroyWindow(floating_hwnd);
         }
         if !taskbar_hwnd.is_null() {

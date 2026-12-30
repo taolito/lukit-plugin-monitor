@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 
 export interface SelectOption {
@@ -12,7 +12,7 @@ interface FluentSelectProps {
   onChange: (value: string) => void;
 }
 
-export function FluentSelect({ value, options, onChange }: FluentSelectProps) {
+export const FluentSelect = memo(function FluentSelect({ value, options, onChange }: FluentSelectProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -23,8 +23,15 @@ export function FluentSelect({ value, options, onChange }: FluentSelectProps) {
         setOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
     document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [open]);
 
   const current = options.find((o) => o.value === value) ?? options[0];
@@ -34,6 +41,8 @@ export function FluentSelect({ value, options, onChange }: FluentSelectProps) {
       <button
         type="button"
         className="fluent-select-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -42,11 +51,13 @@ export function FluentSelect({ value, options, onChange }: FluentSelectProps) {
         <ChevronDown size={14} style={{ color: "var(--text-tertiary)", flexShrink: 0 }} />
       </button>
       {open && (
-        <div className="fluent-select-menu">
+        <div className="fluent-select-menu" role="listbox">
           {options.map((opt) => (
             <button
               key={opt.value}
               type="button"
+              role="option"
+              aria-selected={opt.value === value}
               className={`fluent-select-opt ${opt.value === value ? "active" : ""}`}
               onClick={() => {
                 onChange(opt.value);
@@ -61,4 +72,4 @@ export function FluentSelect({ value, options, onChange }: FluentSelectProps) {
       )}
     </div>
   );
-}
+});

@@ -1,6 +1,6 @@
 {
   "name": "lukit-plugin-monitor",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "private": true,
   "type": "module",
   "description": "Lukit 跨平台性能监视器插件（对标 TrafficMonitor，Rust 原生零 WebView 悬浮窗 + Fluent 2 主面板）",

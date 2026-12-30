@@ -15,18 +15,12 @@ export interface ProcessMetric {
   diskWriteBps: number;
 }
 
-export interface SensorMetric {
-  label: string;
-  tempC: number;
-}
-
 export interface HistoryPoint {
   tsMs: number;
   cpu: number;
   mem: number;
   rxBps: number;
   txBps: number;
-  diskBps: number;
 }
 
 export interface MetricsSnapshot {
@@ -37,8 +31,6 @@ export interface MetricsSnapshot {
   memUsedBytes: number;
   memTotalBytes: number;
   memUsage: number;
-  swapUsedBytes: number;
-  swapTotalBytes: number;
   netRxBps: number;
   netTxBps: number;
   activeInterface: string;
@@ -49,11 +41,16 @@ export interface MetricsSnapshot {
   diskTotalBytes: number;
   cpuTempC: number | null;
   gpuUsage?: number | null;
-  sensors: SensorMetric[];
   topProcesses: ProcessMetric[];
   history: HistoryPoint[];
   uptimeSecs: number;
 }
+
+export type TickMetricsPayload = Omit<MetricsSnapshot, "cpuBrand" | "history"> & {
+  latestPoint?: HistoryPoint;
+};
+
+export type SubscriptionProfile = "full" | "lite";
 
 export type FloatingLayout = "compact" | "detailed" | "horizontal";
 export type SpeedUnit = "bytes" | "bits";
@@ -95,7 +92,6 @@ export interface MonitorConfig {
   refreshMs: number;
   speedUnit: SpeedUnit;
   netInterface: string;
-  visibleMetrics: string[];
   displaySlots: DisplayMetricKey[];
   metricLabels: Record<string, string>;
   alertEnabled: boolean;
@@ -111,12 +107,15 @@ export interface DailyTrafficEntry {
   txBytes: number;
 }
 
-export interface TrafficHistory {
+export interface TrafficSummary {
   todayDate: string;
   todayRx: number;
   todayTx: number;
   monthRx: number;
   monthTx: number;
+}
+
+export interface TrafficHistory extends TrafficSummary {
   daily: DailyTrafficEntry[];
 }
 
@@ -159,7 +158,6 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   refreshMs: 1000,
   speedUnit: "bytes",
   netInterface: "auto",
-  visibleMetrics: ["net_up", "net_down", "cpu", "mem"],
   displaySlots: ["net_up", "net_down", "cpu", "mem"],
   metricLabels: {},
   alertEnabled: true,

@@ -21,6 +21,62 @@ export function isLukitRuntime(): boolean {
   }
 }
 
+export function normalizeConfig(raw?: Partial<MonitorConfig> | null): MonitorConfig {
+  if (!raw || typeof raw !== "object") return DEFAULT_CONFIG;
+  const merged = { ...DEFAULT_CONFIG, ...raw };
+  const slots =
+    Array.isArray(merged.displaySlots) && merged.displaySlots.length === 4
+      ? merged.displaySlots
+      : DEFAULT_CONFIG.displaySlots;
+  const labels =
+    merged.metricLabels && typeof merged.metricLabels === "object"
+      ? merged.metricLabels
+      : {};
+  return { ...merged, displaySlots: slots, metricLabels: labels };
+}
+
+const CONFIG_KEYS = Object.keys(DEFAULT_CONFIG) as (keyof MonitorConfig)[];
+
+export function configsEqual(a: MonitorConfig, b: MonitorConfig): boolean {
+  if (a === b) return true;
+  for (let idx = 0; idx < CONFIG_KEYS.length; idx++) {
+    const k = CONFIG_KEYS[idx];
+    if (k === "displaySlots") {
+      if (a.displaySlots.length !== b.displaySlots.length) return false;
+      for (let i = 0; i < a.displaySlots.length; i++) {
+        if (a.displaySlots[i] !== b.displaySlots[i]) return false;
+      }
+    } else if (k === "metricLabels") {
+      const ak = Object.keys(a.metricLabels);
+      const bk = Object.keys(b.metricLabels);
+      if (ak.length !== bk.length) return false;
+      for (const mk of ak) {
+        if (
+          !Object.prototype.hasOwnProperty.call(b.metricLabels, mk) ||
+          a.metricLabels[mk] !== b.metricLabels[mk]
+        ) {
+          return false;
+        }
+      }
+    } else if (a[k] !== b[k]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 仅提取适合跨设备同步的偏好字段，排除本机屏幕坐标 */
+export function extractSyncableConfig(config: MonitorConfig): Partial<MonitorConfig> {
+  const {
+    floatingX: _fx,
+    floatingY: _fy,
+    taskbarX: _tx,
+    taskbarY: _ty,
+    ...syncable
+  } = config;
+  return syncable;
+}
+
 export function createDemoSnapshot(): MetricsSnapshot {
   const now = Date.now();
   const history = Array.from({ length: 48 }, (_, i) => {
@@ -41,7 +97,6 @@ export function createDemoSnapshot(): MetricsSnapshot {
       mem,
       rxBps,
       txBps,
-      diskBps: Math.round((12 + Math.abs(Math.sin(i * 0.4)) * 28) * 1_048_576),
     };
   });
 
@@ -54,8 +109,6 @@ export function createDemoSnapshot(): MetricsSnapshot {
     memUsedBytes: 19_840_000_000,
     memTotalBytes: 34_359_738_368,
     memUsage: 57.7,
-    swapUsedBytes: 1_240_000_000,
-    swapTotalBytes: 8_589_934_592,
     netRxBps: last.rxBps,
     netTxBps: last.txBps,
     activeInterface: "all",
@@ -81,10 +134,6 @@ export function createDemoSnapshot(): MetricsSnapshot {
     diskTotalBytes: 1_000_000_000_000,
     cpuTempC: 54.5,
     gpuUsage: 31.4,
-    sensors: [
-      { label: "CPU Package", tempC: 54.5 },
-      { label: "NVMe SSD", tempC: 41.0 },
-    ],
     topProcesses: [
       { pid: 14820, name: "Code.exe", cpuPercent: 8.4, memoryBytes: 1_420_000_000, diskReadBps: 2_400_000, diskWriteBps: 840_000 },
       { pid: 9312, name: "msedge.exe", cpuPercent: 6.2, memoryBytes: 2_180_000_000, diskReadBps: 1_100_000, diskWriteBps: 520_000 },
@@ -200,7 +249,7 @@ export async function loadInitialConfig(): Promise<MonitorConfig> {
   try {
     const saved = (await lukit.sync.read()) as Partial<MonitorConfig> | null;
     if (saved && typeof saved === "object" && Object.keys(saved).length > 0) {
-      return { ...DEFAULT_CONFIG, ...saved };
+      return normalizeConfig(saved);
     }
   } catch {
     // ignore
@@ -211,7 +260,7 @@ export async function loadInitialConfig(): Promise<MonitorConfig> {
 export async function persistSyncedConfig(config: MonitorConfig): Promise<void> {
   if (!isLukitRuntime()) return;
   try {
-    await lukit.sync.write(config as unknown as Record<string, unknown>);
+    await lukit.sync.write(extractSyncableConfig(config) as Record<string, unknown>);
   } catch {
     // ignore
   }
